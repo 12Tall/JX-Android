@@ -13,7 +13,7 @@ jobs:
           persist-credentials: false
       - name: Install SDK and Rust targets
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
           rustup toolchain install 1.100.0 --profile minimal --target aarch64-linux-android,x86_64-linux-android
       - name: Test, lint and build unsigned APK
         env:

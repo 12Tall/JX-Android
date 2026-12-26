@@ -79,6 +79,7 @@
     <string name="renamed">Files changed: %1$d. Undo applies to the open file only.</string>
     <string name="line">Go to line</string>
     <string name="comment">Toggle line comment</string>
+    <string name="assist">Suggest names and predict code while typing</string>
     <string name="wrap">Word wrap</string>
     <string name="delete_folder">Delete %1$s and all its contents (%2$d .jx files)? This cannot be undone.</string>
     <string name="import_zip">Import ZIP</string>

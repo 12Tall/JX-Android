@@ -1,11 +1,14 @@
 package io.github.twelvetall.jx
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
 import android.view.ViewGroup
 import androidx.compose.ui.res.stringResource as s
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -19,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
 import io.github.rosemoe.sora.lang.styling.MappedSpans
@@ -65,13 +69,41 @@ class StudioEditor(context: Context) : CodeEditor(context) {
         setText(vm.text)
         subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
             if (!changing && path == vm.path && event.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) {
+                val names = vm.completions
                 publish()
-                if (event.action == ContentChangeEvent.ACTION_INSERT && event.changedText.toString() == ".") {
-                    vm.request("completion", Point(event.changeEnd.line, event.changeEnd.column), automatic = true)
-                }
+                // Pasted lines are not typing.
+                val insert = event.action == ContentChangeEvent.ACTION_INSERT
+                val end = if (insert) event.changeEnd else event.changeStart
+                if ('\n' !in event.changedText) vm.suggest(Point(end.line, end.column), names)
             }
         }
+        subscribeEvent(SelectionChangeEvent::class.java) { _, _ ->
+            if (path == vm.path && (cursor.isSelected || position() != vm.assistPoint)) vm.dismissAssist()
+        }
     }
+
+    private val ghost = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private fun predicted() = vm.prediction?.takeIf { !cursor.isSelected && it.point == position() }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val p = predicted() ?: return
+        ghost.typeface = typefaceText
+        ghost.textSize = textSizePx
+        ghost.color = colorScheme.getColor(LINE_NUMBER)
+        val bottom = getCharOffsetY(p.point.line, p.point.column)
+        canvas.drawText(p.text, getCharOffsetX(p.point.line, p.point.column),
+            bottom - rowHeight + getRowBaseline(0), ghost)
+    }
+
+    fun acceptPrediction(): Boolean {
+        val text = predicted()?.text ?: return false
+        insertText(text, text.length)
+        return true
+    }
+
+    override fun indentOrCommitTab() { if (!acceptPrediction()) super.indentOrCommitTab() }
 
     private fun publish() {
         undoAvailable = canUndo()
@@ -170,6 +202,7 @@ fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (StudioE
             vm.jump = null
         }
     }
+    LaunchedEffect(view, vm.prediction) { view.invalidate() }
     LaunchedEffect(view, vm.tokens) { view.decorate(vm.tokens) }
     LaunchedEffect(view, vm.problems) {
         val container = DiagnosticsContainer()
@@ -185,17 +218,23 @@ fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (StudioE
 
 @Composable
 fun Symbols(vm: EditorModel, view: StudioEditor?) {
-    if (vm.completions.isNotEmpty()) {
+    val prediction = vm.prediction
+    if (vm.completions.isNotEmpty() || prediction != null) {
         LazyRow {
+            if (prediction != null) item {
+                TextButton({ view?.acceptPrediction() }, Modifier.testTag("prediction")) {
+                    Text("⇥ " + prediction.text.trim(), fontFamily = FontFamily.Monospace, maxLines = 1)
+                }
+            }
             items(vm.completions) { label ->
                 TextButton(onClick = {
                     if (view != null) {
                         val end = view.cursor.left
-                        val prefix = vm.text.take(end).takeLastWhile { it.isLetterOrDigit() || it == '_' }
+                        val prefix = vm.text.take(end).takeLastWhile { it.isLetterOrDigit() || it == '_' || it == '$' }
                         val suffix = label.removePrefix(prefix)
                         view.insertText(suffix, suffix.length)
                     }
-                    vm.completions = emptyList()
+                    vm.dismissAssist()
                 }) { Text(label, fontFamily = FontFamily.Monospace) }
             }
         }
@@ -215,13 +254,13 @@ private fun HistoryButton(symbol: String, label: String, enabled: Boolean, actio
 }
 
 @Composable
-private fun SymbolKeys(view: CodeEditor?) {
+private fun SymbolKeys(view: StudioEditor?) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         for (key in listOf("Tab") + "{}()[]=;:.,\"<>+-*/_".map { it.toString() }) {
             TextButton(
                 onClick = {
                     val value = if (key == "Tab") "\t" else key
-                    view?.insertText(value, value.length)
+                    if (key != "Tab" || view?.acceptPrediction() != true) view?.insertText(value, value.length)
                 },
                 modifier = Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)
             ) { Text(key, fontFamily = FontFamily.Monospace) }

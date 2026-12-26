@@ -79,6 +79,7 @@
     <string name="renamed">已修改 %1$d 个文件。撤销仅作用于当前文件。</string>
     <string name="line">跳到行</string>
     <string name="comment">切换行注释</string>
+    <string name="assist">编辑时自动提示和预测代码</string>
     <string name="wrap">自动换行</string>
     <string name="delete_folder">删除 %1$s 及其全部内容（含 %2$d 个 .jx 文件）？此操作无法撤销。</string>
     <string name="import_zip">导入 ZIP</string>

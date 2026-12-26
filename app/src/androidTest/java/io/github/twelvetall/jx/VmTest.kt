@@ -323,6 +323,27 @@ class VmTest {
         }
     }
 
+    @Test fun replSuggestsWhileTyping() = terminal("repl") {
+        expect(">")
+        send("const total = 1\r")
+        expect("\n>")
+        send("const totem = 2\r")
+        send("to")
+        // The prediction follows the cursor and the names are on the next row.
+        expect("> totem\ntotem  total")
+        send("ta")
+        expect("> total\ntotal")
+        send("\u001b[C + 41\r")
+        expect("\n42")
+        send("t")
+        expect("> total + 41")
+        send("\u001b[C\r")
+        expect("42\n> total + 41\n42")
+        send(".e")
+        expect("> .exit")
+        send("\u001b[C\r")
+    }
+
     @Test fun terminalBytesAndStatus() {
         terminal("run", program("""
             fn worker(){

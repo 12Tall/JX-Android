@@ -69,6 +69,44 @@ class FeaturesTest {
         compose.runOnIdle { model.listing = null; model.delete("Ref/") }
     }
 
+    @Test fun suggestsAndPredictsWhileTyping() {
+        val model = vm
+        compose.runOnIdle {
+            model.create("assist.jx", false)
+            model.edit("const total = 1\nconst totem = 2\n")
+        }
+        waitFor { model.tokens.isNotEmpty() }
+        val view = compose.runOnIdle { editor()!!.apply { setSelection(2, 0) } }
+        fun type(text: String) = compose.runOnIdle { for (c in text) view.commitText(c.toString()) }
+        type("print(to")
+        waitFor { model.completions.size == 2 && model.prediction != null }
+        assertEquals(setOf("total", "totem"), model.completions.toSet())
+        assertEquals(Prediction(Point(2, 8), "tem"), model.prediction)
+        // Names narrow at once, without waiting for the server.
+        type("ta")
+        assertEquals(listOf("total"), compose.runOnIdle { model.completions })
+        waitFor { model.prediction?.text == "l" }
+        compose.onNodeWithTag("prediction").performClick()
+        waitFor { model.prediction?.text == ")" }
+        compose.runOnIdle { view.indentOrCommitTab() }
+        assertTrue(model.text.endsWith("\nprint(total)"))
+        // Moving the cursor drops a prediction instead of inserting it elsewhere.
+        type("\npri")
+        waitFor { model.prediction?.text == "nt(total)" }
+        compose.runOnIdle {
+            view.setSelection(0, 0)
+            assertNull(model.prediction)
+            assertFalse(view.acceptPrediction())
+            model.assist = false
+            view.setSelection(3, 3)
+        }
+        type("n")
+        Thread.sleep(600)
+        assertNull(compose.runOnIdle { model.prediction })
+        assertTrue(model.completions.isEmpty())
+        compose.runOnIdle { model.assist = true; model.delete() }
+    }
+
     @Test fun findAndUndo() {
         val model = vm
         compose.runOnIdle {

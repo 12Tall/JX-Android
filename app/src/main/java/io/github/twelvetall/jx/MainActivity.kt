@@ -403,6 +403,14 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
                             Checkbox(vm.wrap, { vm.wrap = it; vm.settings() })
                             Text(s(R.string.wrap))
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(vm.assist, {
+                                vm.assist = it
+                                vm.dismissAssist()
+                                vm.settings()
+                            }, Modifier.testTag("assist"))
+                            Text(s(R.string.assist))
+                        }
                         Text(s(R.string.theme))
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             listOf(R.string.system, R.string.light, R.string.dark).forEachIndexed { i, name ->

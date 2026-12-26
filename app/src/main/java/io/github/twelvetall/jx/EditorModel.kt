@@ -14,6 +14,7 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class Prediction(val point: Point, val text: String)
 data class Listing(val title: Int, val results: Results)
 
 enum class Panel { OUTPUT, PROBLEMS, BUILD }
@@ -27,6 +28,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     var renameTarget by mutableStateOf<RenameTarget?>(null)
     var listing by mutableStateOf<Listing?>(null)
     var incoming by mutableStateOf<Uri?>(null)
+    var assist by mutableStateOf(prefs.getBoolean("assist", true))
     var theme by mutableIntStateOf(prefs.getInt("theme", 0))
     var font by mutableIntStateOf(prefs.getInt("font", 16))
     var timeout by mutableIntStateOf(prefs.getInt("timeout", 30))
@@ -39,6 +41,12 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var jump by mutableStateOf<Point?>(null)
     var completions by mutableStateOf(emptyList<String>())
+    var prediction by mutableStateOf<Prediction?>(null)
+        private set
+    // Suggestions belong to this cursor position.
+    var assistPoint: Point? = null
+        private set
+    private var assistant: Job? = null
     var tokens by mutableStateOf(emptyList<Token>())
     var problems by mutableStateOf(emptyList<Problem>())
     var serverDown by mutableStateOf(false)
@@ -94,7 +102,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun settings() {
-        prefs.edit().putBoolean("wrap", wrap).putInt("theme", theme).putInt("font", font).putInt("timeout", timeout).apply()
+        prefs.edit().putBoolean("wrap", wrap).putBoolean("assist", assist).putInt("theme", theme).putInt("font", font).putInt("timeout", timeout).apply()
     }
 
     fun resume() { if (!serverDown) server.start() }
@@ -113,7 +121,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     fun edit(value: String) {
         if (text == value || path.isEmpty()) return
         renameTarget = null
-        completions = emptyList()
+        dismissAssist()
         text = value
         dirty = true
         server.edit(value)
@@ -121,6 +129,32 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         save = viewModelScope.launch {
             delay(400)
             guard { flush() }
+        }
+    }
+
+    fun dismissAssist() {
+        assistant?.cancel()
+        assistPoint = null
+        completions = emptyList()
+        prediction = null
+    }
+
+    private fun prefix(point: Point) = rangeText(text, Point(point.line, 0), point)
+        .takeLastWhile { it.isLetterOrDigit() || it == '_' || it == '$' }
+
+    // Called after typing. The previous names stay visible while they still match.
+    fun suggest(point: Point, previous: List<String>) {
+        val prefix = prefix(point)
+        val member = rangeText(text, Point(point.line, 0), point).endsWith('.')
+        assistPoint = point
+        if (assist && prefix.isNotEmpty()) completions = previous.filter { it != prefix && it.startsWith(prefix) }
+        assistant = viewModelScope.launch {
+            if (!member) {
+                if (!assist) return@launch
+                delay(150)
+            }
+            if (assist) request("inlineCompletion", point, automatic = true)
+            if (member || prefix.isNotEmpty()) request("completion", point, automatic = true)
         }
     }
 
@@ -140,7 +174,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         renameTarget = null
         path = newPath
         folder = path.substringBeforeLast('/', "")
-        completions = emptyList()
+        dismissAssist()
         jump = point ?: Point(0, 0)
         prefs.edit().putString("open", path).apply()
         server.open(file, text)
@@ -240,6 +274,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
 
     fun request(method: String, cursor: Point? = null, automatic: Boolean = false, newName: String? = null) = guard {
         if (!automatic) flush()
+        if (method == "completion") assistPoint = cursor
         server.request(method, cursor, newName) { answer -> guard { receive(method, cursor, automatic, answer) } }
     }
 
@@ -270,8 +305,15 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
                 notice = app.getString(R.string.renamed, updated.size)
             }
             "completion" -> {
+                if (cursor == null || cursor != assistPoint) return
+                val prefix = prefix(cursor)
                 completions = List(array?.length() ?: 0) { array!!.getJSONObject(it).getString("label") }
+                    .filter { it != prefix && it.startsWith(prefix) }
                 if (completions.isEmpty() && !automatic) notice = none
+            }
+            "inlineCompletion" -> if (assist && cursor != null && cursor == assistPoint) {
+                val value = obj?.optJSONArray("items")?.optJSONObject(0)?.getString("insertText")
+                prediction = value?.let { Prediction(cursor, it) }
             }
             // JX v0.8.0 returns either no edit or a single full-document edit.
             "formatting" -> array?.optJSONObject(0)?.let { edit(it.getString("newText")) }

@@ -13,6 +13,16 @@ data class Exit(val code: Int, val time: Long, val timeout: Boolean)
 class SessionLog {
     var output by mutableStateOf(Snapshot())
     var result by mutableStateOf<Exit?>(null)
+    var arguments by mutableStateOf("")
+    var tail = Tail()
+
+    fun clear() {
+        tail.clear()
+        output = Snapshot()
+        result = null
+        arguments = ""
+    }
+
     lateinit var cwd: File
 }
 
@@ -42,7 +52,7 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
     fun stop() { task?.cancel() }
     fun close() = scope.cancel()
 
-    fun start(file: File, mode: Mode, timeout: Int) {
+    fun start(file: File, mode: Mode, timeout: Int, arguments: String = "") {
         if (active != null) return
         log = if (mode == Mode.RUN) runLog else buildLog
         log.cwd = file.parentFile!!
@@ -54,7 +64,14 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
             Mode.HEADER -> listOf(File(dest, "$name.c"), File(dest, "$name.h"))
             Mode.ARM -> listOf(File(dest, name))
         }
-        val args = if (mode == Mode.RUN) listOf("run", file.name) else buildList {
+        val args = if (mode == Mode.RUN) buildList {
+            add("run")
+            add(file.name)
+            if (arguments.isNotBlank()) {
+                add("--")
+                addAll(parseArguments(arguments))
+            }
+        } else buildList {
             add("build")
             add(file.name)
             if (mode == Mode.ARM) {
@@ -74,7 +91,9 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
         log.output = Snapshot()
         log.result = null
         if (mode != Mode.RUN) artifacts = emptyList()
+        log.arguments = arguments
         val tail = Tail()
+        log.tail = tail
         val start = SystemClock.elapsedRealtime()
         task = scope.launch {
             val display = launch {

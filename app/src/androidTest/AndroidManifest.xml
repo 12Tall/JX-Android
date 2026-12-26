@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider android:name="io.github.twelvetall.jx.SampleProvider"
+            android:authorities="io.github.twelvetall.jx.test.samples" android:exported="true"/>
+    </application>
+</manifest>

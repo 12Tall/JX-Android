@@ -21,10 +21,9 @@ class Workspace(val root: File) {
     }
 
     fun resolve(relative: String): File {
-        var current = root
-        for (part in relative.split('/')) {
-            current = File(current, name(part))
-            require(!Files.isSymbolicLink(current.toPath()))
+        require(!Files.isSymbolicLink(root.toPath()))
+        val current = relative.split('/').fold(root) { parent, part ->
+            File(parent, name(part)).also { require(!Files.isSymbolicLink(it.toPath())) }
         }
         require(current.canonicalFile.toPath().startsWith(root.canonicalFile.toPath()))
         return current
@@ -61,20 +60,77 @@ class Workspace(val root: File) {
         return file
     }
 
-    fun rename(path: String, newName: String): String {
-        val old = source(path)
-        val new = source(relative(File(old.parentFile, name(newName))))
-        available(new)
-        Files.move(old.toPath(), new.toPath())
-        return relative(new)
+    fun delete(path: String) {
+        val target = resolve(path.removeSuffix("/"))
+        if (!path.endsWith('/')) {
+            Files.delete(source(path).toPath())
+            return
+        }
+        require(target.isDirectory)
+        Files.walk(target.toPath()).use { paths ->
+            paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+        }
     }
 
-    fun list(): List<String> = root.walkTopDown()
-        .onEnter { !Files.isSymbolicLink(it.toPath()) }
+    fun rename(path: String, newName: String): String {
+        val directory = path.endsWith('/')
+        val old = if (directory) resolve(path.dropLast(1)).also { require(it.isDirectory) } else source(path)
+        val dest = File(old.parentFile, name(newName)).relativeTo(root).path
+        val new = if (directory) resolve(dest) else source(dest)
+        available(new)
+        Files.move(old.toPath(), new.toPath())
+        return dest + if (directory) "/" else ""
+    }
+
+    fun list() = entries().sorted().toList()
+
+    fun entries(check: () -> Unit = {}): Sequence<String> = root.walkTopDown()
+        .onEnter { check(); !Files.isSymbolicLink(it.toPath()) }
         .filter { it != root && !Files.isSymbolicLink(it.toPath()) &&
-            (it.isDirectory || (it.isFile && it.name.endsWith(".jx"))) }
+            (it.isDirectory || (it.isFile && it.name.endsWith(".jx") && it.name.length > 3)) }
         .map { it.relativeTo(root).path + if (it.isDirectory) "/" else "" }
-        .sorted().toList()
+
+    fun importTree(folder: String, populate: (Workspace) -> Unit): String {
+        val target = resolve(name(folder))
+        available(target)
+        val staging = Workspace(Files.createTempDirectory(root.parentFile!!.toPath(), "import-").toFile())
+        try {
+            populate(staging)
+            val first = requireNotNull(staging.list().firstOrNull { !it.endsWith('/') })
+            available(target)
+            Files.move(staging.root.toPath(), target.toPath())
+            return "$folder/$first"
+        } finally { staging.root.deleteRecursively() }
+    }
+
+    fun applyChanges(changes: Map<String, List<TextEdit>>,
+                     save: (String, String) -> Unit = { path, text -> write(path, text) }): Map<String, String> {
+        val originals = changes.keys.associateWith { source(it).readBytes().decodeToString(throwOnInvalidSequence = true) }
+        val updated = changes.mapValues { (path, edits) -> applyEdits(originals.getValue(path), edits) }
+            .filter { (path, text) -> text != originals[path] }
+        val backups = mutableMapOf<String, File>()
+        val written = mutableListOf<String>()
+        try {
+            // Reserve rollback copies before changing anything, even if the device runs out of space.
+            for (path in updated.keys) {
+                val copy = File.createTempFile(".rename-", ".tmp", source(path).parentFile)
+                backups[path] = copy
+                copy.writeText(originals.getValue(path))
+            }
+            for ((path, text) in updated) {
+                save(path, text)
+                written.add(path)
+            }
+        } catch (failure: Exception) {
+            for (path in written.asReversed()) {
+                val copy = backups.remove(path)!!
+                try { Files.move(copy.toPath(), source(path).toPath(), ATOMIC_MOVE, REPLACE_EXISTING) }
+                catch (e: Exception) { failure.addSuppressed(e) }
+            }
+            throw failure
+        } finally { backups.values.forEach { it.delete() } }
+        return updated
+    }
 
     fun seed() {
         examples.forEach { (path, text) ->

@@ -14,6 +14,8 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class Listing(val title: Int, val results: Results)
+
 enum class Panel { OUTPUT, PROBLEMS, BUILD }
 
 class EditorModel(private val app: Application) : AndroidViewModel(app) {
@@ -21,6 +23,10 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     // JX returns canonical URIs. Resolve the Android user-directory alias before validating children.
     private val space = Workspace(File(app.filesDir.canonicalFile, "workspace"))
     private val jx = Jx(app)
+    var wrap by mutableStateOf(prefs.getBoolean("wrap", false))
+    var renameTarget by mutableStateOf<RenameTarget?>(null)
+    var listing by mutableStateOf<Listing?>(null)
+    var incoming by mutableStateOf<Uri?>(null)
     var theme by mutableIntStateOf(prefs.getInt("theme", 0))
     var font by mutableIntStateOf(prefs.getInt("font", 16))
     var timeout by mutableIntStateOf(prefs.getInt("timeout", 30))
@@ -86,7 +92,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun settings() {
-        prefs.edit().putInt("theme", theme).putInt("font", font).putInt("timeout", timeout).apply()
+        prefs.edit().putBoolean("wrap", wrap).putInt("theme", theme).putInt("font", font).putInt("timeout", timeout).apply()
     }
 
     fun resume() { if (!serverDown) server.start() }
@@ -103,7 +109,8 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun edit(value: String) {
-        if (text == value) return
+        if (text == value || path.isEmpty()) return
+        renameTarget = null
         completions = emptyList()
         text = value
         dirty = true
@@ -116,6 +123,8 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun flush() {
+        save?.cancel()
+        save = null
         if (dirty) {
             space.write(path, text)
             dirty = false
@@ -126,6 +135,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         flush()
         val file = if (newPath.isEmpty()) null else space.source(newPath)
         text = file?.readText().orEmpty()
+        renameTarget = null
         path = newPath
         folder = path.substringBeforeLast('/', "")
         completions = emptyList()
@@ -149,23 +159,53 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun child(value: String) = (if (folder.isEmpty()) "" else "$folder/") + space.name(value)
 
-    fun rename(value: String) = guard {
-        flush()
-        val renamed = space.rename(path, value)
-        refresh()
-        open(renamed)
+    val arguments get() = prefs.getString("args/$path", "").orEmpty()
+
+    fun arguments(value: String): Boolean {
+        try { parseArguments(value) } catch (_: IllegalArgumentException) {
+            notice = app.getString(R.string.bad_quotes)
+            return false
+        }
+        prefs.edit().putString("args/$path", value).apply()
+        return true
     }
 
-    fun delete() = guard {
-        Files.delete(space.source(path).toPath())
-        dirty = false
+    private fun moveArguments(target: String, dest: String?) {
+        val update = prefs.edit()
+        for ((key, value) in prefs.all) {
+            if (key == "args/$target" || (target.endsWith('/') && key.startsWith("args/$target"))) {
+                update.remove(key)
+                if (dest != null) update.putString("args/$dest" + key.removePrefix("args/$target"), value as String)
+            }
+        }
+        update.apply()
+    }
+
+    fun rename(value: String, target: String = path) = guard {
+        flush()
+        val renamed = space.rename(target, value)
+        moveArguments(target, renamed)
         refresh()
-        open(firstFile())
+        if (path == target || (target.endsWith('/') && path.startsWith(target))) {
+            open(renamed + path.removePrefix(target))
+        } else if (target.endsWith('/') && "$folder/".startsWith(target)) {
+            folder = (renamed + "$folder/".removePrefix(target)).dropLast(1)
+        }
+    }
+
+    fun delete(target: String = path) = guard {
+        flush()
+        val current = path == target || (target.endsWith('/') && path.startsWith(target))
+        space.delete(target)
+        moveArguments(target, null)
+        refresh()
+        if (current) open(firstFile())
+        else if (target.endsWith('/') && "$folder/".startsWith(target)) folder = ""
     }
 
     fun run(mode: Mode) = guard {
         flush()
-        execution.start(space.source(path), mode, timeout)
+        execution.start(space.source(path), mode, timeout, if (mode == Mode.RUN) arguments else "")
         panel = if (mode == Mode.RUN) Panel.OUTPUT else Panel.BUILD
         expanded = true
     }
@@ -179,25 +219,58 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         open(target, Point(location.point.line, column))
     }
 
-    fun request(method: String, cursor: Point? = null, automatic: Boolean = false) {
-        server.request(method, cursor) { answer ->
-            val obj = answer as? JSONObject
-            val array = answer as? JSONArray
-            val none = app.getString(R.string.no_results)
-            when (method) {
-                "hover" -> notice = obj?.optJSONObject("contents")?.optString("value") ?: none
-                "definition" -> if (obj != null) guard {
-                    val file = File(requireNotNull(Uri.parse(obj.getString("uri")).path))
-                    open(space.relative(file), obj.getJSONObject("range").getJSONObject("start").point())
-                } else notice = none
-                "completion" -> {
-                    completions = List(array?.length() ?: 0) { array!!.getJSONObject(it).getString("label") }
-                    if (completions.isEmpty() && !automatic) notice = none
+    fun goTo(location: Location) {
+        if (location.path == path) jump = location.point else open(location.path, location.point)
+    }
+
+    fun request(method: String, cursor: Point? = null, automatic: Boolean = false, newName: String? = null) = guard {
+        if (!automatic) flush()
+        server.request(method, cursor, newName) { answer -> guard { receive(method, cursor, automatic, answer) } }
+    }
+
+    private fun receive(method: String, cursor: Point?, automatic: Boolean, answer: Any?) {
+        val obj = answer as? JSONObject
+        val array = answer as? JSONArray
+        val none = app.getString(R.string.no_results)
+        when (method) {
+            "hover" -> notice = obj?.optJSONObject("contents")?.optString("value") ?: none
+            "definition" -> if (obj != null) goTo(space.locationOf(obj)) else notice = none
+            "references", "documentSymbol" -> {
+                val outline = method == "documentSymbol"
+                val hits = List(array?.length() ?: 0) { i ->
+                    val item = array!!.getJSONObject(i)
+                    if (outline) Hit(space.locationOf(item.getJSONObject("location")), item.getString("name"))
+                    else Hit(space.locationOf(item), "")
                 }
-                // JX v0.8.0 returns either no edit or a single full-document edit.
-                "formatting" -> array?.optJSONObject(0)?.let { edit(it.getString("newText")) }
+                listing = Listing(if (outline) R.string.outline else R.string.references, Results(hits))
             }
+            "prepareRename" -> if (obj == null) notice = app.getString(R.string.cannot_rename) else {
+                val old = rangeText(text, obj.getJSONObject("start").point(), obj.getJSONObject("end").point())
+                renameTarget = RenameTarget(requireNotNull(cursor), old)
+            }
+            "rename" -> {
+                val edits = space.renameEdits(requireNotNull(obj).getJSONObject("changes"))
+                val updated = space.applyChanges(edits)
+                updated[path]?.let { edit(it); dirty = false }
+                notice = app.getString(R.string.renamed, updated.size)
+            }
+            "completion" -> {
+                completions = List(array?.length() ?: 0) { array!!.getJSONObject(it).getString("label") }
+                if (completions.isEmpty() && !automatic) notice = none
+            }
+            // JX v0.8.0 returns either no edit or a single full-document edit.
+            "formatting" -> array?.optJSONObject(0)?.let { edit(it.getString("newText")) }
         }
+    }
+
+    suspend fun search(query: String): Results? = try {
+        flush()
+        withContext(Dispatchers.IO) { space.search(query) { ensureActive() } }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        report(e)
+        null
     }
 
     private fun transfer(block: () -> String?) {
@@ -214,6 +287,32 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun read(uri: Uri) = requireNotNull(app.contentResolver.openInputStream(uri)).readSource()
 
+    fun importIncoming(uri: Uri) = transfer {
+        require(accepts(uri))
+        val value = DocumentFile.fromSingleUri(app, uri)?.name ?: "import"
+        val base = space.name(value.removeSuffix(".jx"))
+        val content = read(uri)
+        var dest = "$base.jx"
+        var i = 1
+        while (space.source(dest).exists()) dest = "$base (${i++}).jx"
+        space.write(dest, content, true)
+        dest
+    }
+
+    fun accepts(uri: Uri): Boolean = uri.scheme == "content" && !uri.authority.isNullOrBlank() &&
+        !uri.authority!!.substringAfterLast('@').equals("${app.packageName}.files", ignoreCase = true)
+
+    fun addExamples() = guard {
+        flush()
+        val names = app.assets.list("examples").orEmpty().sorted()
+        for (name in names) {
+            val dest = "Examples/$name"
+            if (!space.source(dest).exists()) space.write(dest, app.assets.open("examples/$name").readSource(), true)
+        }
+        refresh()
+        open("Examples/${names.first()}")
+    }
+
     fun importFile(uri: Uri) {
         val parent = folder
         transfer {
@@ -227,10 +326,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     fun importFolder(uri: Uri) = transfer {
         val dir = requireNotNull(DocumentFile.fromTreeUri(app, uri))
         val name = space.name(requireNotNull(dir.name))
-        val target = space.resolve(name)
-        space.available(target)
-        val staging = Workspace(File(app.filesDir, "import-${UUID.randomUUID()}"))
-        try {
+        space.importTree(name) { staging ->
             fun copy(node: DocumentFile, path: String, depth: Int) {
                 require(depth < 32)
                 node.listFiles().forEach { doc ->
@@ -240,11 +336,21 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             copy(dir, "", 0)
-            val first = staging.list().firstOrNull { !it.endsWith('/') }
-                ?: throw java.io.IOException(app.getString(R.string.folder_empty))
-            Files.move(staging.root.toPath(), target.toPath())
-            "$name/$first"
-        } finally { staging.root.deleteRecursively() }
+            if (staging.list().isEmpty()) throw java.io.IOException(app.getString(R.string.folder_empty))
+        }
+    }
+
+    fun importZip(uri: Uri) = transfer {
+        val name = requireNotNull(DocumentFile.fromSingleUri(app, uri)?.name).substringBeforeLast('.')
+        space.importZip(name, requireNotNull(app.contentResolver.openInputStream(uri)))
+    }
+
+    fun exportZip(folder: String, uri: Uri) = guard {
+        flush()
+        transfer {
+            space.exportZip(folder, requireNotNull(app.contentResolver.openOutputStream(uri, "wt")))
+            null
+        }
     }
 
     fun prepare(file: File?, action: (File) -> Unit) = guard {

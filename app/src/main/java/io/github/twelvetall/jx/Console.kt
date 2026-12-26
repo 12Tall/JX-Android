@@ -39,6 +39,14 @@ class Tail(private val byteLimit: Int = 1024 * 1024, private val lineLimit: Int 
     private var truncated = false
     private var dirty = false
 
+    @Synchronized fun clear() {
+        rows.clear()
+        bytes = 0
+        breaks = 0
+        dirty = false
+        truncated = false
+    }
+
     @Synchronized fun append(chunk: String, stderr: Boolean) {
         dirty = true
         var start = 0

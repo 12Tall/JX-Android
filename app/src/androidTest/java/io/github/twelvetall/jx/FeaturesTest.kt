@@ -1,0 +1,222 @@
+package io.github.twelvetall.jx
+
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.view.children
+import androidx.lifecycle.ViewModelProvider
+import java.io.File
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class FeaturesTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private val vm by lazy { compose.runOnIdle { ViewModelProvider(compose.activity)[EditorModel::class.java] } }
+    private val root get() = File(compose.activity.filesDir, "workspace")
+    private fun waitFor(check: () -> Boolean) = compose.waitUntil(15000, check)
+    private fun label(id: Int) = compose.activity.getString(id)
+    private fun button(id: Int) = compose.onNodeWithContentDescription(label(id))
+    private fun editor(view: View = compose.activity.window.decorView): StudioEditor? =
+        view as? StudioEditor ?: (view as? ViewGroup)?.children?.firstNotNullOfOrNull(::editor)
+
+    @Test fun language() {
+        val model = vm
+        val cursor = Point(1, 7)
+        compose.runOnIdle {
+            model.create("Ref", true)
+            model.create("math.jx", false)
+            model.edit(examples.getValue("Sum/math.jx"))
+            model.create("main.jx", false)
+            model.edit(examples.getValue("Sum/main.jx"))
+        }
+        waitFor { model.tokens.isNotEmpty() }
+        compose.runOnIdle { model.request("references", cursor) }
+        waitFor { model.listing != null }
+        assertEquals(setOf("Ref/main.jx", "Ref/math.jx"),
+            model.listing!!.results.hits.map { it.location.path }.toSet())
+        compose.runOnIdle {
+            model.listing = null
+            model.request("prepareRename", cursor)
+        }
+        waitFor { model.renameTarget != null }
+        assertEquals("add", model.renameTarget!!.oldName)
+        compose.runOnIdle {
+            model.renameTarget = null
+            model.request("rename", cursor, newName = "plusTwo")
+        }
+        waitFor { model.notice != null }
+        assertTrue(model.notice, model.notice!!.contains("2"))
+        assertTrue(model.text.contains("plusTwo(20"))
+        assertEquals(model.text, File(root, "Ref/main.jx").readText())
+        assertTrue(File(root, "Ref/math.jx").readText().contains("fn plusTwo"))
+        compose.runOnIdle { model.notice = null }
+        button(R.string.undo).assertIsEnabled().performClick()
+        assertEquals(examples.getValue("Sum/main.jx"), model.text)
+        button(R.string.redo).performClick()
+        assertTrue(model.text.contains("plusTwo"))
+        compose.runOnIdle {
+            model.open("Ref/math.jx")
+            model.request("documentSymbol")
+        }
+        waitFor { model.listing != null }
+        assertEquals("plusTwo", model.listing!!.results.hits.single().label)
+        compose.runOnIdle { model.listing = null; model.delete("Ref/") }
+    }
+
+    @Test fun findAndUndo() {
+        val model = vm
+        compose.runOnIdle {
+            model.open("Hello/hello.jx")
+            model.create("edit.jx", false)
+            model.edit("let n=42")
+        }
+        waitFor { model.tokens.isNotEmpty() }
+        compose.runOnIdle { model.request("formatting") }
+        waitFor { model.text.trim() == "let n = 42" }
+        button(R.string.undo).performClick()
+        assertEquals("let n=42", model.text)
+        val text = "a.b A.B axb a.b"
+        compose.runOnIdle { model.edit(text) }
+        compose.onNodeWithTag("more").performClick()
+        compose.onNodeWithText(label(R.string.find_replace)).performClick()
+        button(R.string.find).performTextInput("a.b")
+        compose.onNodeWithText("1/3").assertExists()
+        button(R.string.find).assertIsFocused()
+        assertFalse(editor()!!.isFocused)
+        button(R.string.match_case).performClick()
+        button(R.string.next).performClick()
+        compose.onNodeWithText("2/2").assertExists()
+        button(R.string.previous).performClick()
+        button(R.string.replacement).performTextInput("X")
+        compose.onNodeWithText(label(R.string.replace)).performClick()
+        assertEquals("X A.B axb a.b", model.text)
+        button(R.string.undo).performClick()
+        assertEquals(text, model.text)
+        compose.onNodeWithText(label(R.string.replace_all)).performClick()
+        assertEquals("X A.B axb X", model.text)
+        button(R.string.close).performClick()
+        button(R.string.undo).performClick()
+        assertEquals(text, model.text)
+        compose.runOnIdle { editor()!!.comment() }
+        compose.waitForIdle()
+        assertEquals("// $text", model.text)
+        button(R.string.undo).performClick()
+        assertEquals(text, model.text)
+        compose.runOnIdle { model.delete() }
+    }
+
+    @Test fun argumentsAndFolder() {
+        val model = vm
+        val args = """'one two' "三" """
+        compose.runOnIdle {
+            model.create("Args", true)
+            model.create("args.jx", false)
+            model.edit("""
+                import { argCount, arg } from "std.process"
+                print(argCount())
+                for i in 0..argCount() {
+                    const value, err = arg(i)
+                    if err == null { print(value) }
+                }
+            """.trimIndent())
+            assertTrue(model.arguments(args))
+            model.rename("test.jx")
+            model.rename("Moved", "Args/")
+            assertEquals("Moved/test.jx", model.path)
+            assertEquals(args, model.arguments)
+            model.run(Mode.RUN)
+        }
+        waitFor { model.execution.active == null }
+        assertEquals("2\none two\n三", model.execution.output.rows.joinToString("") { it.text }.trim())
+        assertEquals(0, model.execution.result?.code)
+        assertEquals(args, model.execution.runLog.arguments)
+        compose.onNodeWithText(label(R.string.copy_all)).performClick()
+        compose.runOnIdle {
+            val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)!!
+            assertEquals("2\none two\n三", clipboard.primaryClip!!.getItemAt(0).text.toString().trim())
+        }
+        compose.onNodeWithText(label(R.string.clear)).performClick()
+        compose.runOnIdle {
+            assertTrue(model.execution.runLog.output.rows.isEmpty())
+            model.edit("changed")
+            model.delete("Moved/")
+            assertFalse(model.path.startsWith("Moved/"))
+        }
+        Thread.sleep(600)
+        assertFalse(File(root, "Moved").exists())
+    }
+
+    @Test fun runEveryExample() {
+        val model = vm
+        compose.runOnIdle { model.addExamples() }
+        val files = model.items.filter { it.startsWith("Examples/") && it.endsWith(".jx") }
+        assertEquals(8, files.size)
+        for (file in files) {
+            compose.runOnIdle { model.open(file); model.run(Mode.RUN) }
+            waitFor { model.execution.active == null }
+            assertEquals("$file ${model.execution.output}", 0, model.execution.result?.code)
+        }
+        compose.runOnIdle {
+            model.edit("keep")
+            model.addExamples()
+            assertEquals("keep", File(root, files.last()).readText())
+            model.delete("Examples/")
+        }
+    }
+
+    @Test fun backup() {
+        val model = vm
+        val ws = Workspace(root)
+        val bytes = ByteArrayOutputStream()
+        ws.exportZip("Sum/", bytes)
+        val path = ws.importZip("Backup", bytes.toByteArray().inputStream())
+        assertEquals(examples.getValue("Sum/main.jx"), ws.source(path).readText())
+        compose.runOnIdle { model.delete("Backup/") }
+    }
+
+    @Test fun external() {
+        val model = vm
+        val uri = Uri.parse("content://io.github.twelvetall.jx.test.samples/1")
+        assertFalse(model.accepts(Uri.fromFile(File(root, "x.jx"))))
+        assertFalse(model.accepts(Uri.parse("content://0@${compose.activity.packageName}.files/x.jx")))
+        for ((i, action) in listOf(Intent.ACTION_VIEW, Intent.ACTION_SEND).withIndex()) {
+            compose.runOnIdle {
+                val activity = compose.activity
+                activity.startActivity(Intent(activity, MainActivity::class.java).apply {
+                    this.action = action
+                    if (i == 0) setDataAndType(uri, "text/plain")
+                    else { type = "text/plain"; putExtra(Intent.EXTRA_STREAM, uri) }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+            }
+            waitFor { model.incoming == uri }
+            assertEquals(i, model.items.count { it.startsWith("shared.txt") })
+            compose.onNodeWithTag("accept-import").performClick()
+            waitFor { model.items.count { it.startsWith("shared.txt") } == i + 1 || model.notice != null }
+            compose.waitForIdle()
+            assertNull(model.notice, model.notice)
+            assertEquals("print(123)", model.text)
+            compose.activityRule.scenario.recreate()
+            compose.waitForIdle()
+            assertNull(model.incoming)
+            assertEquals(i + 1, model.items.count { it.startsWith("shared.txt") })
+        }
+        compose.runOnIdle {
+            val activity = compose.activity
+            activity.startActivity(Intent(activity, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                setDataAndType(uri, "text/plain")
+                addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            })
+        }
+        compose.waitForIdle()
+        assertNull(model.incoming)
+        compose.runOnIdle { model.delete(); model.delete("shared.txt.jx") }
+    }
+}

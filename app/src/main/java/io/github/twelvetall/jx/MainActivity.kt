@@ -13,21 +13,26 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource as s
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
-import io.github.rosemoe.sora.widget.CodeEditor
+import androidx.core.content.IntentCompat
+import android.net.Uri
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -35,6 +40,7 @@ class MainActivity : ComponentActivity() {
     private val vm by viewModels<EditorModel>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receive(intent)
         enableEdgeToEdge()
         setContent {
             val dark = when (vm.theme) {
@@ -60,6 +66,23 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = scheme) { Studio(vm, dark) }
         }
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(value: Intent) {
+        if (value.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val uri = when (value.action) {
+            Intent.ACTION_VIEW -> value.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(value, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: value.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            else -> return
+        }
+        if (uri != null && vm.accepts(uri)) vm.incoming = uri
+        else vm.notice = getString(R.string.invalid)
+    }
+
     override fun onStart() { super.onStart(); vm.resume() }
     override fun onStop() {
         if (!isChangingConfigurations) vm.pause()
@@ -67,7 +90,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Dialog { FILE, FOLDER, RENAME, DELETE, SETTINGS, ABOUT, BUILD }
+private enum class Dialog { FILE, FOLDER, RENAME, DELETE, SETTINGS, ABOUT, BUILD, LINE, ARGS }
 
 @Composable
 private fun Studio(vm: EditorModel, dark: Boolean) {
@@ -76,7 +99,19 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
     val context = LocalContext.current
     var dialog by remember { mutableStateOf<Dialog?>(null) }
     var menu by remember { mutableStateOf(false) }
-    var editor by remember(vm.path) { mutableStateOf<CodeEditor?>(null) }
+    var editor by remember(vm.path) { mutableStateOf<StudioEditor?>(null) }
+    var find by remember(vm.path) { mutableStateOf(false) }
+    var search by remember { mutableStateOf(false) }
+    var target by remember { mutableStateOf("") }
+    var archive by rememberSaveable { mutableStateOf("") }
+    val openZip = rememberLauncherForActivityResult(OpenDocument()) { it?.let(vm::importZip) }
+    val saveZip = rememberLauncherForActivityResult(CreateDocument("application/zip")) { uri ->
+        if (uri != null) vm.exportZip(archive, uri)
+    }
+    fun backup(folder: String) {
+        archive = folder
+        saveZip.launch(folder.trimEnd('/').substringAfterLast('/').ifEmpty { "Workspace" } + ".zip")
+    }
     val openFile = rememberLauncherForActivityResult(OpenDocument()) { it?.let(vm::importFile) }
     val openDir = rememberLauncherForActivityResult(OpenDocumentTree()) { it?.let(vm::importFolder) }
     val save = rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) {
@@ -110,15 +145,27 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                         items(vm.items, key = { it }) { path ->
                             val dir = path.endsWith('/')
                             val title = path.trimEnd('/').substringAfterLast('/')
-                            NavigationDrawerItem(
-                                label = { Text(if (dir) path else "    $title", maxLines = 1) },
-                                selected = if (dir) path == vm.folder + "/" else path == vm.path,
-                                onClick = {
-                                    if (dir) vm.folder = if (vm.folder == path.dropLast(1)) "" else path.dropLast(1)
-                                    else { vm.open(path); closeDrawer() }
-                                },
-                                modifier = Modifier.testTag("file-$path")
-                            )
+                            var actions by remember { mutableStateOf(false) }
+                            val selected = if (dir) path == vm.folder + "/" else path == vm.path
+                            Box {
+                                Text(if (dir) path else "    $title", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("file-$path").semantics { this.selected = selected }.fillMaxWidth()
+                                        .background(if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                            else Color.Transparent, MaterialTheme.shapes.large)
+                                        .combinedClickable(onLongClick = { actions = true }) {
+                                            if (dir) vm.folder = if (selected) "" else path.dropLast(1)
+                                            else { vm.open(path); closeDrawer() }
+                                        }.heightIn(min = 48.dp).padding(14.dp))
+                                DropdownMenu(actions, { actions = false }) {
+                                    fun choose(action: Dialog) { actions = false; target = path; dialog = action }
+                                    DropdownMenuItem({ Text(s(R.string.rename)) }, { choose(Dialog.RENAME) })
+                                    DropdownMenuItem({ Text(s(R.string.delete)) }, { choose(Dialog.DELETE) })
+                                    if (dir) DropdownMenuItem({ Text(s(R.string.export_zip)) }, {
+                                        actions = false
+                                        backup(path)
+                                    })
+                                }
+                            }
                         }
                     }
                     HorizontalDivider()
@@ -130,11 +177,18 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                         TextButton({ closeDrawer(); openFile.launch(arrayOf("*/*")) }) { Text(s(R.string.import_file)) }
                         TextButton({ closeDrawer(); openDir.launch(null) }) { Text(s(R.string.import_dir)) }
                     }
+                    Row {
+                        TextButton({ closeDrawer(); openZip.launch(arrayOf("application/zip", "application/x-zip-compressed",
+                            "application/octet-stream")) }) {
+                            Text(s(R.string.import_zip))
+                        }
+                        TextButton({ backup("") }) { Text(s(R.string.export_zip)) }
+                    }
                 }
             }
         ) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                val compact = maxHeight < 260.dp
+                val compact = maxHeight < (if (find) 360.dp else 260.dp)
                 Column(Modifier.fillMaxSize()) {
                     val hasFile = vm.path.isNotEmpty()
                     val busy = vm.execution.active != null
@@ -160,26 +214,45 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                         }
                         Box {
                             IconButton({ menu = true }, Modifier.testTag("more")) { Icon(Icons.Default.MoreVert, s(R.string.more)) }
+                            var group by remember(menu) { mutableIntStateOf(0) }
                             DropdownMenu(menu, { menu = false }) {
-                                fun choose(action: () -> Unit) { menu = false; action() }
-                                if (hasFile) {
+                                @Composable fun action(label: Int, block: () -> Unit) {
+                                    DropdownMenuItem({ Text(s(label)) }, { menu = false; block() })
+                                }
+                                if (group == R.string.language) {
                                     listOf(R.string.completion to "completion", R.string.hover to "hover",
-                                        R.string.definition to "definition", R.string.format to "formatting").forEach { (label, method) ->
-                                        DropdownMenuItem({ Text(s(label)) }, { choose {
-                                            vm.request(method, if (method == "formatting") null else editor?.position())
-                                        } })
+                                        R.string.definition to "definition", R.string.format to "formatting",
+                                        R.string.rename_symbol to "prepareRename", R.string.references to "references",
+                                        R.string.outline to "documentSymbol").forEach { (label, method) ->
+                                        action(label) {
+                                            vm.request(method, if (method in listOf("formatting", "documentSymbol")) null
+                                                else editor?.position())
+                                        }
+                                    }
+                                    action(R.string.restart, vm::restart)
+                                } else if (group == R.string.file_actions) {
+                                    action(R.string.rename) { target = vm.path; dialog = Dialog.RENAME }
+                                    action(R.string.export_file) { export(null) }
+                                    action(R.string.share) { share(null) }
+                                    action(R.string.delete) { target = vm.path; dialog = Dialog.DELETE }
+                                } else {
+                                    if (hasFile) action(R.string.find_replace) { vm.expanded = false; find = !find }
+                                    action(R.string.workspace_search) { search = true }
+                                    if (hasFile) {
+                                        action(R.string.line) { dialog = Dialog.LINE }
+                                        action(R.string.comment) { editor?.comment() }
+                                        action(R.string.arguments) { dialog = Dialog.ARGS }
+                                        for (label in listOf(R.string.language, R.string.file_actions)) {
+                                            DropdownMenuItem({ Text(s(label)) }, { group = label },
+                                                trailingIcon = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
+                                        }
                                     }
                                     HorizontalDivider()
-                                    DropdownMenuItem({ Text(s(R.string.rename)) }, { choose { dialog = Dialog.RENAME } })
-                                    DropdownMenuItem({ Text(s(R.string.export_file)) }, { choose { export(null) } })
-                                    DropdownMenuItem({ Text(s(R.string.share)) }, { choose { share(null) } })
-                                    DropdownMenuItem({ Text(s(R.string.delete)) }, { choose { dialog = Dialog.DELETE } })
-                                    HorizontalDivider()
+                                    action(R.string.add_examples, vm::addExamples)
+                                    action(R.string.settings) { dialog = Dialog.SETTINGS }
+                                    DropdownMenuItem({ Text(s(R.string.about)) }, { menu = false; dialog = Dialog.ABOUT },
+                                        Modifier.testTag("about"))
                                 }
-                                DropdownMenuItem({ Text(s(R.string.restart)) }, { choose(vm::restart) })
-                                DropdownMenuItem({ Text(s(R.string.settings)) }, { choose { dialog = Dialog.SETTINGS } })
-                                DropdownMenuItem({ Text(s(R.string.about)) }, { choose { dialog = Dialog.ABOUT } },
-                                    Modifier.testTag("about"))
                             }
                         }
                     }
@@ -189,6 +262,7 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                     }
                     if (hasFile) {
                         key(vm.path) {
+                            if (find) editor?.let { FindBar(vm, it) { find = false } }
                             Editor(vm, dark, Modifier.weight(if (vm.expanded) 1.2f else 1f)) { editor = it }
                         }
                     } else Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -196,16 +270,40 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                     }
                     if (!compact || vm.expanded) PanelBar(vm)
                     if (vm.expanded) PanelContent(vm, Modifier.weight(1f), ::export, ::share)
-                    if (hasFile && !(compact && vm.expanded)) Symbols(vm, editor)
+                    if (hasFile && !(compact && vm.expanded) && !(find && this@BoxWithConstraints.maxHeight < 250.dp)) Symbols(vm, editor)
                 }
             }
         }
     }
     dialog?.let { current ->
-        StudioDialog(vm, current) {
+        StudioDialog(vm, current, target) {
             if (current == Dialog.FILE) closeDrawer()
             dialog = null
         }
+    }
+    if (search) SearchDialog(vm) { search = false }
+    vm.listing?.let { ResultsDialog(vm, it) }
+    vm.renameTarget?.let { rename ->
+        var value by remember(rename) { mutableStateOf(rename.oldName) }
+        AlertDialog(onDismissRequest = { vm.renameTarget = null }, title = { Text(s(R.string.rename_symbol)) },
+            text = { OutlinedTextField(value, { value = it }, singleLine = true) },
+            confirmButton = {
+                TextButton({
+                    vm.renameTarget = null
+                    vm.request("rename", rename.point, newName = value)
+                }, enabled = value.isNotBlank() && value != rename.oldName) { Text(s(R.string.rename)) }
+            },
+            dismissButton = { TextButton({ vm.renameTarget = null }) { Text(s(R.string.cancel)) } })
+    }
+    vm.incoming?.let { uri ->
+        AlertDialog(onDismissRequest = { vm.incoming = null },
+            text = { Text(s(R.string.incoming) + "\n" + uri.lastPathSegment.orEmpty().take(120)) },
+            confirmButton = {
+                TextButton({ vm.incoming = null; vm.importIncoming(uri) }, Modifier.testTag("accept-import")) {
+                    Text(s(R.string.import_file))
+                }
+            },
+            dismissButton = { TextButton({ vm.incoming = null }) { Text(s(R.string.cancel)) } })
     }
     vm.notice?.let { message ->
         AlertDialog(onDismissRequest = { vm.notice = null },
@@ -215,8 +313,10 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
 }
 
 @Composable
-private fun StudioDialog(vm: EditorModel, dialog: Dialog, dismiss: () -> Unit) {
+private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismiss: () -> Unit) {
     val title = when (dialog) {
+        Dialog.LINE -> R.string.line
+        Dialog.ARGS -> R.string.arguments
         Dialog.FILE -> R.string.new_file
         Dialog.FOLDER -> R.string.new_folder
         Dialog.RENAME -> R.string.rename
@@ -225,7 +325,14 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, dismiss: () -> Unit) {
         Dialog.ABOUT -> R.string.about
         Dialog.BUILD -> R.string.build
     }
-    var value by remember { mutableStateOf(if (dialog == Dialog.RENAME) vm.path.substringAfterLast('/') else "") }
+    val dir = target.endsWith('/')
+    var value by remember { mutableStateOf(when (dialog) {
+        Dialog.RENAME -> target.trimEnd('/').substringAfterLast('/')
+        Dialog.ARGS -> vm.arguments
+        else -> ""
+    }) }
+    val lineCount = remember(dialog, vm.text) { if (dialog == Dialog.LINE) vm.text.lineSequence().count() else 0 }
+    val validLine = value.toIntOrNull()?.let { it in 1..lineCount } == true
     var arm by remember { mutableStateOf(false) }
     var header by remember { mutableStateOf(false) }
     var license by remember { mutableStateOf<String?>(null) }
@@ -251,6 +358,10 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, dismiss: () -> Unit) {
                         }
                     }
                     Dialog.SETTINGS -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(vm.wrap, { vm.wrap = it; vm.settings() })
+                            Text(s(R.string.wrap))
+                        }
                         Text(s(R.string.theme))
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             listOf(R.string.system, R.string.light, R.string.dark).forEachIndexed { i, name ->
@@ -268,7 +379,12 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, dismiss: () -> Unit) {
                             }
                         }
                     }
-                    Dialog.DELETE -> Text(s(R.string.delete_question, vm.path))
+                    Dialog.DELETE -> Text(if (dir) s(R.string.delete_folder, target,
+                        vm.items.count { it.startsWith(target) && it.endsWith(".jx") }) else s(R.string.delete_question, target))
+                    Dialog.ARGS, Dialog.LINE -> {
+                        OutlinedTextField(value, { value = it }, singleLine = true)
+                        Text(if (dialog == Dialog.ARGS) s(R.string.quote_hint) else s(R.string.invalid_line, lineCount))
+                    }
                     Dialog.BUILD -> {
                         listOf(R.string.c_source, R.string.linux).forEachIndexed { i, name ->
                             Row(Modifier.fillMaxWidth().clickable { arm = i == 1 }.heightIn(min = 48.dp),
@@ -286,7 +402,7 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, dismiss: () -> Unit) {
                     else -> {
                         if (dialog == Dialog.FILE) Text(vm.folder + "/")
                         OutlinedTextField(value, { value = it }, singleLine = true, label = {
-                            Text(s(if (dialog == Dialog.FOLDER) R.string.folder_name else R.string.file_name))
+                            Text(s(if (dialog == Dialog.FOLDER || dialog == Dialog.RENAME && dir) R.string.folder_name else R.string.file_name))
                         })
                     }
                 }
@@ -298,13 +414,15 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, dismiss: () -> Unit) {
                 when (dialog) {
                     Dialog.FILE -> vm.create(name, false)
                     Dialog.FOLDER -> vm.create(value, true)
-                    Dialog.RENAME -> vm.rename(name)
-                    Dialog.DELETE -> vm.delete()
+                    Dialog.RENAME -> vm.rename(if (dir) value else name, target)
+                    Dialog.DELETE -> vm.delete(target)
+                    Dialog.LINE -> vm.jump = Point(value.toInt() - 1, 0)
+                    Dialog.ARGS -> if (!vm.arguments(value)) return@TextButton
                     Dialog.BUILD -> vm.run(if (arm) Mode.ARM else if (header) Mode.HEADER else Mode.C)
                     else -> Unit
                 }
                 dismiss()
-            }) { Text(s(if (dialog == Dialog.BUILD || dialog == Dialog.DELETE) title else R.string.ok)) }
+            }, enabled = dialog != Dialog.LINE || validLine) { Text(s(if (dialog == Dialog.BUILD || dialog == Dialog.DELETE) title else R.string.ok)) }
         },
         dismissButton = {
             if (dialog != Dialog.ABOUT && dialog != Dialog.SETTINGS)

@@ -1,6 +1,12 @@
 package io.github.twelvetall.jx
 
+import android.content.Context
+import android.graphics.Rect
 import android.view.ViewGroup
+import androidx.compose.ui.res.stringResource as s
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -46,13 +52,81 @@ private fun CodeEditor.decorate(tokens: List<Token>) {
 
 fun CodeEditor.position() = Point(cursor.leftLine, cursor.leftColumn)
 
+class StudioEditor(context: Context) : CodeEditor(context) {
+    private lateinit var vm: EditorModel
+    var undoAvailable by mutableStateOf(false)
+    var redoAvailable by mutableStateOf(false)
+    private var changing = false
+    private var path = ""
+
+    fun bind(model: EditorModel) {
+        vm = model
+        path = vm.path
+        setText(vm.text)
+        subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
+            if (!changing && path == vm.path && event.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) {
+                publish()
+                if (event.action == ContentChangeEvent.ACTION_INSERT && event.changedText.toString() == ".") {
+                    vm.request("completion", Point(event.changeEnd.line, event.changeEnd.column), automatic = true)
+                }
+            }
+        }
+    }
+
+    private fun publish() {
+        undoAvailable = canUndo()
+        redoAvailable = canRedo()
+        if (path == vm.path) vm.edit(text.toString())
+    }
+
+    private fun change(block: () -> Unit) {
+        changing = true
+        try { block() } finally { changing = false }
+        publish()
+    }
+
+    override fun undo() = change { super.undo() }
+    override fun redo() = change { super.redo() }
+
+    fun sync(value: String) {
+        if (path != vm.path || vm.text != value || text.toString() == value) return
+        val start = position()
+        val end = Point(cursor.rightLine, cursor.rightColumn)
+        change {
+            text.beginBatchEdit()
+            try {
+                if (value.isEmpty()) text.delete(0, text.length)
+                else text.replace(0, text.length, value)
+            } finally { text.endBatchEdit() }
+            val a = bound(start)
+            val b = bound(end)
+            setSelectionRegion(a.line, a.column, b.line, b.column)
+        }
+    }
+
+    // Sora focuses the editor on every selection. While a search field has the
+    // focus, that would send the next keystrokes into the code.
+    private var highlighting = false
+    override fun requestFocus(direction: Int, previous: Rect?) = !highlighting && super.requestFocus(direction, previous)
+
+    fun highlight(start: Int, end: Int) {
+        val a = text.indexer.getCharPosition(start)
+        val b = text.indexer.getCharPosition(end)
+        highlighting = true
+        try { setSelectionRegion(a.line, a.column, b.line, b.column) } finally { highlighting = false }
+    }
+
+    fun comment() = vm.edit(toggleComments(vm.text, position(), Point(cursor.rightLine, cursor.rightColumn)))
+}
+
 @Composable
-fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (CodeEditor?) -> Unit) {
-    var editor by remember { mutableStateOf<CodeEditor?>(null) }
+fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (StudioEditor?) -> Unit) {
+    var editor by remember { mutableStateOf<StudioEditor?>(null) }
     AndroidView(
         modifier = modifier.fillMaxWidth(),
         factory = { context ->
-            CodeEditor(context).apply {
+            StudioEditor(context).apply {
+                bind(vm)
                 layoutParams = ViewGroup.LayoutParams(-1, -1)
                 // Android already has a setting for showing both keyboards.
                 isDisableSoftKbdIfHardKbdAvailable = false
@@ -62,15 +136,6 @@ fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (CodeEdi
                 setDividerMargin(9 * dp, 10 * dp)
                 setLineSpacing(4 * dp, 1f)
                 typefaceText = android.graphics.Typeface.MONOSPACE
-                setText(vm.text)
-                subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
-                    if (event.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) {
-                        vm.edit(text.toString())
-                        if (event.action == ContentChangeEvent.ACTION_INSERT && event.changedText.toString() == ".") {
-                            vm.request("completion", Point(event.changeEnd.line, event.changeEnd.column), automatic = true)
-                        }
-                    }
-                }
                 editor = this
                 capture(this)
             }
@@ -96,9 +161,8 @@ fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (CodeEdi
         }
     }
     LaunchedEffect(view, vm.font) { view.setTextSize(vm.font.toFloat()) }
-    LaunchedEffect(view, vm.text) {
-        if (view.text.toString() != vm.text) view.setText(vm.text)
-    }
+    LaunchedEffect(view, vm.wrap) { view.isWordwrap = vm.wrap }
+    LaunchedEffect(view, vm.text) { view.sync(vm.text) }
     LaunchedEffect(view, vm.jump) {
         vm.jump?.let {
             val p = view.bound(it)
@@ -120,7 +184,7 @@ fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (CodeEdi
 }
 
 @Composable
-fun Symbols(vm: EditorModel, view: CodeEditor?) {
+fun Symbols(vm: EditorModel, view: StudioEditor?) {
     if (vm.completions.isNotEmpty()) {
         LazyRow {
             items(vm.completions) { label ->
@@ -136,7 +200,23 @@ fun Symbols(vm: EditorModel, view: CodeEditor?) {
             }
         }
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+    Row(Modifier.fillMaxWidth()) {
+        HistoryButton("↶", s(R.string.undo), view?.undoAvailable == true) { view?.undo() }
+        HistoryButton("↷", s(R.string.redo), view?.redoAvailable == true) { view?.redo() }
+        VerticalDivider(Modifier.height(48.dp))
+        SymbolKeys(view)
+    }
+}
+
+@Composable
+private fun HistoryButton(symbol: String, label: String, enabled: Boolean, action: () -> Unit) {
+    TextButton(action, Modifier.size(48.dp).semantics { contentDescription = label },
+        enabled = enabled, contentPadding = PaddingValues(0.dp)) { Text(symbol, fontSize = 24.sp) }
+}
+
+@Composable
+private fun SymbolKeys(view: CodeEditor?) {
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
         for (key in listOf("Tab") + "{}()[]=;:.,\"<>+-*/_".map { it.toString() }) {
             TextButton(
                 onClick = {

@@ -11,7 +11,7 @@ import org.json.JSONObject
 data class Point(val line: Int, val column: Int) {
     fun encode() = json("line" to line, "character" to column)
 }
-fun JSONObject.point() = Point(getInt("line"), getInt("character"))
+fun JSONObject.point() = Point(get("line") as Int, get("character") as Int)
 data class Problem(val start: Point, val end: Point, val message: String)
 data class Token(val line: Int, val column: Int, val length: Int, val type: Int)
 
@@ -176,12 +176,14 @@ class LanguageServer(
         }
     }
 
-    fun request(name: String, position: Point?, accept: (Any?) -> Unit) {
+    fun request(name: String, position: Point?, newName: String? = null, accept: (Any?) -> Unit) {
         if (!ready || uri.isEmpty()) return
         flush()
         val params = json("textDocument" to identifier())
         if (position != null) params.put("position", position.encode())
         if (name == "formatting") params.put("options", json("tabSize" to 4, "insertSpaces" to true))
+        if (name == "references") params.put("context", json("includeDeclaration" to true))
+        if (newName != null) params.put("newName", newName)
         val id = next++
         pending.entries.removeAll { it.value.method == name }
         pending[id] = Request(doc.version, name, accept)

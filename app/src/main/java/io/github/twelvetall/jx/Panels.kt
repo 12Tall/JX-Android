@@ -1,5 +1,8 @@
 package io.github.twelvetall.jx
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -36,6 +39,18 @@ fun PanelBar(vm: EditorModel) {
                     }
                 }
             }
+            if (vm.expanded && vm.panel == Panel.OUTPUT) {
+                val context = LocalContext.current
+                val log = vm.execution.runLog
+                TextButton({
+                    vm.guard {
+                        val text = log.output.rows.joinToString("") { it.text }
+                        context.getSystemService(ClipboardManager::class.java)!!.setPrimaryClip(
+                            ClipData.newPlainText(context.getString(R.string.output), text))
+                    }
+                }, enabled = log.output.rows.isNotEmpty()) { Text(s(R.string.copy_all)) }
+                TextButton(log::clear) { Text(s(R.string.clear)) }
+            }
             IconButton({
                 if (vm.panel == null) vm.panel = Panel.OUTPUT
                 vm.expanded = !vm.expanded
@@ -70,6 +85,9 @@ fun PanelContent(vm: EditorModel, modifier: Modifier, export: (File) -> Unit, sh
         val list = rememberLazyListState()
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
             contentPadding = PaddingValues(vertical = 8.dp)) {
+            if (log.arguments.isNotEmpty()) item {
+                Text(s(R.string.arguments) + "  " + log.arguments, color = MaterialTheme.colorScheme.primary)
+            }
             if (build) item { Text(s(R.string.build_note), style = MaterialTheme.typography.bodySmall) }
             if (snapshot.truncated) item { Text(s(R.string.trimmed), color = MaterialTheme.colorScheme.error) }
             if (!running && log.result == null && !build) item { Text(s(R.string.no_output)) }
@@ -91,7 +109,7 @@ fun PanelContent(vm: EditorModel, modifier: Modifier, export: (File) -> Unit, sh
         }
         LaunchedEffect(snapshot, build) {
             if (snapshot.rows.isNotEmpty()) list.scrollToItem(snapshot.rows.lastIndex +
-                (if (snapshot.truncated) 1 else 0) + (if (build) 1 else 0))
+                (if (snapshot.truncated) 1 else 0) + (if (build || log.arguments.isNotEmpty()) 1 else 0))
         }
         val exit = log.result
         if (exit != null) {

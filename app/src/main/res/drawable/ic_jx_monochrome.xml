@@ -1,0 +1,17 @@
+<!-- Single-color mascot for themed icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.148" android:scaleY="0.148" android:translateX="6.492" android:translateY="11.968">
+        <group android:pivotX="321" android:pivotY="397" android:rotation="-4" android:scaleX="1.06">
+            <group android:translateY="43" android:scaleY="0.76">
+                <path android:pathData="M257 191C248 181 248 174 248 165C248 154 244 149 234 145C246 139 249 132 248 122L248 111Q248 96 264 96L273 96" android:strokeColor="#FFFFFF" android:strokeWidth="22" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+                <path android:pathData="M250 127Q226 124 222 106L221 99" android:strokeColor="#FFFFFF" android:strokeWidth="19" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+                <path android:pathData="M385 191C394 181 394 174 394 165C394 154 398 149 408 145C396 139 393 132 394 122L394 111Q394 96 378 96L369 96" android:strokeColor="#FFFFFF" android:strokeWidth="22" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+                <path android:pathData="M392 127Q416 124 420 106L421 99" android:strokeColor="#FFFFFF" android:strokeWidth="19" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+            </group>
+            <path android:pathData="M228 220C217 186 178 171 143 179C131 182 130 187 137 199C157 230 186 249 218 243Z" android:fillColor="#FFFFFF"/>
+            <path android:pathData="M414 220C424 185 462 169 497 177C510 180 512 185 505 197C486 230 456 248 424 243Z" android:fillColor="#FFFFFF"/>
+            <path android:pathData="M216 224C232 190 269 174 305 177Q312 162 327 160Q326 171 331 177Q343 166 355 169Q352 176 354 182C394 188 422 212 432 251C442 279 449 307 441 336C431 382 385 407 321 408C259 409 211 386 200 343C191 311 202 278 209 253Q211 237 216 224ZM263.5,289A12.5,18 0 1,0 288.5,289A12.5,18 0 1,0 263.5,289ZM351.5,289A12.5,18 0 1,0 376.5,289A12.5,18 0 1,0 351.5,289Z" android:fillColor="#FFFFFF" android:fillType="evenOdd"/>
+        </group>
+    </group>
+</vector>

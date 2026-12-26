@@ -1,4 +1,4 @@
-# JX Android 0.3.1
+# JX Android 0.4.0
 
 在 Android 8.0（API 26）及以上设备上离线编辑、检查、运行和编译 [JX](https://github.com/12Tall/JX/tree/v0.8.0)。应用内置 JX v0.8.0，启动和使用语言服务无需下载工具链。文件交换使用系统文件选择器和 FileProvider，无需存储权限。
 

@@ -16,3 +16,4 @@ key.properties
 *.der
 *.apk
 *.aab
+.pm/

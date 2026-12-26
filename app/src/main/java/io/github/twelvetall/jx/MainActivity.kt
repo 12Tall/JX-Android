@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource as s
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -138,9 +139,9 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
     }
     val tty = vm.execution.terminal
     Surface(Modifier.fillMaxSize()) {
-        if (tty != null) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-            key(tty) { TerminalPanel(vm.execution, tty) }
-        } else ModalNavigationDrawer(
+        // The terminal covers the editor instead of replacing it, which would drop the undo history.
+        ModalNavigationDrawer(
+            modifier = if (tty != null) Modifier.clearAndSetSemantics {} else Modifier,
             drawerState = drawer,
             drawerContent = {
                 ModalDrawerSheet {
@@ -281,6 +282,11 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                     if (vm.expanded) PanelContent(vm, Modifier.weight(1f), ::export, ::share)
                     if (hasFile && !(compact && vm.expanded) && !(find && this@BoxWithConstraints.maxHeight < 250.dp)) Symbols(vm, editor)
                 }
+            }
+        }
+        if (tty != null) Surface(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                key(tty) { TerminalPanel(vm.execution, tty) }
             }
         }
     }

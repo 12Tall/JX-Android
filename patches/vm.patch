@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/src/android.c
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,197 @@
 +#define _GNU_SOURCE
 +#include <errno.h>
 +#include <fcntl.h>
@@ -150,7 +150,11 @@
 +        if (ptsname_r(master, path, sizeof path)) goto fail;
 +        slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
 +        struct winsize w = {24, 80, 0, 0};
-+        if (slave < 0 || ioctl(slave, TIOCSWINSZ, &w)) goto fail;
++        struct termios t;
++        if (slave < 0 || ioctl(slave, TIOCSWINSZ, &w) || tcgetattr(slave, &t)) goto fail;
++        // Line editing must erase whole characters. Older kernels default to bytes.
++        t.c_iflag |= IUTF8;
++        if (tcsetattr(slave, TCSANOW, &t)) goto fail;
 +    }
 +    struct sigaction handler = {.sa_handler = stop};
 +    sigaction(SIGTERM, &handler, NULL);

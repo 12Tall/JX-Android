@@ -96,6 +96,13 @@ class Updates(private val app: Application, private val scope: CoroutineScope) {
         private set
     var available by mutableStateOf<String?>(null)
         private set
+    init {
+        val found = prefs.getString("found", null)
+        if (automatic && found != null && newer(found) && found != prefs.getString("ignored", null)) available = found
+    }
+
+    private fun newer(tag: String) = compareTags(tag, "v${BuildConfig.VERSION_NAME}") > 0
+
     var message by mutableStateOf<String?>(null)
         private set
     var checking by mutableStateOf(false)
@@ -114,14 +121,14 @@ class Updates(private val app: Application, private val scope: CoroutineScope) {
     fun check(manual: Boolean = false) {
         val now = System.currentTimeMillis()
         if (checking || !manual && (!automatic || now - prefs.getLong("last", 0) < 86400000)) return
-        prefs.edit { putLong("last", now) }
         checking = true
         message = null
         scope.launch {
             try {
                 val tag = withContext(Dispatchers.IO) { newestTag(Releases.fetch()) }
+                prefs.edit { putLong("last", now).putString("found", tag) }
                 if (!manual && !automatic) return@launch
-                if (tag != null && compareTags(tag, "v${BuildConfig.VERSION_NAME}") > 0) {
+                if (tag != null && newer(tag)) {
                     if (manual || tag != prefs.getString("ignored", null)) available = tag
                 } else if (manual) {
                     available = null

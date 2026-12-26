@@ -346,6 +346,19 @@ class VmTest {
         """), code = 143) {}
     }
 
+    @Test fun terminalErasesWholeCharacters() {
+        terminal("run", program("""
+            import {readStdin} from "std.io"
+            print("ready")
+            const text, err = readStdin(64)
+            if err==null {print("got:"+text)} else {print("failed")}
+        """)) {
+            expect("ready")
+            send("中\u007fa\r\u0004")
+            expect("got:a")
+        }
+    }
+
     @Test fun stopAndTimeoutReapChildren() {
         val file = program("""
             import {runProcess} from "std.os"

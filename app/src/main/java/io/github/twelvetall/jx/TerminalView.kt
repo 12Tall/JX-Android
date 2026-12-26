@@ -76,6 +76,8 @@ class TerminalView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        // The editor stays composed underneath and must not receive the keys.
+        post { requestFocus() }
         display = CoroutineScope(Dispatchers.Main.immediate).launch {
             while (isActive) {
                 val next = withContext(Dispatchers.Default) { tty.snapshot(true) }
@@ -139,7 +141,7 @@ class TerminalView(context: Context) : View(context) {
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE || up)
             tty.pointer((event.x / cw).toInt() + 1, (event.y / ch).toInt() + 1,
-                action == MotionEvent.ACTION_MOVE, up)?.let(job::key)
+                action == MotionEvent.ACTION_MOVE, up)?.let(job::mouse)
         return true
     }
 

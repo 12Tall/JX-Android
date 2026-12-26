@@ -53,6 +53,9 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
         input?.trySend(text.toByteArray())
     }
 
+    // Mouse reports are not typed keys, so a pending Ctrl must survive them.
+    fun mouse(report: String) { input?.trySend(report.toByteArray()) }
+
     fun resize(cols: Int, rows: Int) {
         terminal?.resize(cols, rows)
         input?.trySend(byteArrayOf(-1, 0, rows.toByte(), 0, cols.toByte()))
@@ -159,7 +162,12 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
                             if (p.isAlive) p.stopAndWait()
                             writer.cancelAndJoin()
                             runCatching { p.outputStream.close() }
-                            readers.joinAll()
+                            // A descendant in its own session can keep the pipes open after the exit.
+                            if (withTimeoutOrNull(2000) { readers.joinAll() } == null) {
+                                runCatching { p.inputStream.close() }
+                                runCatching { p.errorStream.close() }
+                                readers.joinAll()
+                            }
                             val exit = Exit(p.exitValue(), SystemClock.elapsedRealtime() - start, timedOut)
                             withContext(Dispatchers.Main) {
                                 log.result = exit

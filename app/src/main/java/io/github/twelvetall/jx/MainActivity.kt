@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.content.IntentCompat
@@ -135,8 +136,11 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
         }
         context.startActivity(Intent.createChooser(intent, null))
     }
+    val tty = vm.execution.terminal
     Surface(Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
+        if (tty != null) Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            key(tty) { TerminalPanel(vm.execution, tty) }
+        } else ModalNavigationDrawer(
             drawerState = drawer,
             drawerContent = {
                 ModalDrawerSheet {
@@ -248,6 +252,10 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                                         }
                                     }
                                     HorizontalDivider()
+                                    DropdownMenuItem({ Text(s(R.string.repl)) }, {
+                                        menu = false
+                                        vm.repl()
+                                    }, enabled = !busy)
                                     action(R.string.add_examples, vm::addExamples)
                                     action(R.string.settings) { dialog = Dialog.SETTINGS }
                                     DropdownMenuItem({ Text(s(R.string.about)) }, { menu = false; dialog = Dialog.ABOUT },
@@ -257,6 +265,7 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                         }
                     }
                     HorizontalDivider()
+                    if (!compact && dialog != Dialog.ABOUT) UpdateBar(vm)
                     if (vm.serverDown) TextButton(vm::restart) {
                         Text(s(R.string.server_down) + " · " + s(R.string.restart))
                     }
@@ -313,6 +322,20 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
 }
 
 @Composable
+private fun UpdateBar(vm: EditorModel) {
+    val updates = vm.updates
+    val tag = updates.available ?: return
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(s(R.string.new_version, tag), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TextButton({
+            vm.guard { context.startActivity(Intent(Intent.ACTION_VIEW, releasePage(tag).toUri())) }
+        }) { Text(s(R.string.view_release)) }
+        TextButton(updates::ignore) { Text(s(R.string.ignore)) }
+    }
+}
+
+@Composable
 private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismiss: () -> Unit) {
     val title = when (dialog) {
         Dialog.LINE -> R.string.line
@@ -333,6 +356,8 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
     }) }
     val lineCount = remember(dialog, vm.text) { if (dialog == Dialog.LINE) vm.text.lineSequence().count() else 0 }
     val validLine = value.toIntOrNull()?.let { it in 1..lineCount } == true
+    var run by remember { mutableStateOf(vm.options) }
+    val validRun = !run.tasks || runCatching { run.command(vm.path, "") }.isSuccess
     var arm by remember { mutableStateOf(false) }
     var header by remember { mutableStateOf(false) }
     var license by remember { mutableStateOf<String?>(null) }
@@ -342,6 +367,12 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
                 when (dialog) {
                     Dialog.ABOUT -> {
                         Text("JX Android  ${BuildConfig.VERSION_NAME}\n${vm.version}\n", fontWeight = FontWeight.Bold)
+                        Text(s(R.string.network_notice))
+                        TextButton({ vm.updates.check(true) }, enabled = !vm.updates.checking) {
+                            Text(s(if (vm.updates.checking) R.string.searching else R.string.check_now))
+                        }
+                        vm.updates.message?.let { Text(it) }
+                        UpdateBar(vm)
                         Text(s(R.string.licenses))
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             listOf("MIT", "LGPL-2.1", "Apache-2.0").forEach { name ->
@@ -358,6 +389,10 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
                         }
                     }
                     Dialog.SETTINGS -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(vm.updates.automatic, vm.updates::enable)
+                            Text(s(R.string.auto_update))
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(vm.wrap, { vm.wrap = it; vm.settings() })
                             Text(s(R.string.wrap))
@@ -381,9 +416,36 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
                     }
                     Dialog.DELETE -> Text(if (dir) s(R.string.delete_folder, target,
                         vm.items.count { it.startsWith(target) && it.endsWith(".jx") }) else s(R.string.delete_question, target))
-                    Dialog.ARGS, Dialog.LINE -> {
+                    Dialog.LINE -> {
                         OutlinedTextField(value, { value = it }, singleLine = true)
-                        Text(if (dialog == Dialog.ARGS) s(R.string.quote_hint) else s(R.string.invalid_line, lineCount))
+                        Text(s(R.string.invalid_line, lineCount))
+                    }
+                    Dialog.ARGS -> {
+                        Row {
+                            for (tty in listOf(false, true)) FilterChip(run.terminal == tty,
+                                { run = run.copy(terminal = tty) },
+                                { Text(s(if (tty) R.string.terminal else R.string.normal)) })
+                        }
+                        val labels = listOf(R.string.standard, R.string.safety, R.string.coroutines, R.string.isolated)
+                        for (modes in RunMode.entries.chunked(2)) Row {
+                            for (mode in modes) FilterChip(run.mode == mode, { run = run.copy(mode = mode) },
+                                { Text(s(labels[mode.ordinal])) })
+                        }
+                        if (run.tasks) {
+                            OutlinedTextField(run.entries, { run = run.copy(entries = it) }, singleLine = true,
+                                label = { Text(s(R.string.entry_points)) })
+                            if (run.mode == RunMode.ISOLATED) {
+                                OutlinedTextField(run.workers, { run = run.copy(workers = it) }, singleLine = true,
+                                    label = { Text(s(R.string.workers)) })
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(run.stats, { run = run.copy(stats = it) })
+                                    Text(s(R.string.stats))
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(value, { value = it }, singleLine = true)
+                            Text(s(R.string.quote_hint))
+                        }
                     }
                     Dialog.BUILD -> {
                         listOf(R.string.c_source, R.string.linux).forEachIndexed { i, name ->
@@ -417,12 +479,12 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
                     Dialog.RENAME -> vm.rename(if (dir) value else name, target)
                     Dialog.DELETE -> vm.delete(target)
                     Dialog.LINE -> vm.jump = Point(value.toInt() - 1, 0)
-                    Dialog.ARGS -> if (!vm.arguments(value)) return@TextButton
+                    Dialog.ARGS -> if (!vm.arguments(if (run.tasks) vm.arguments else value, run)) return@TextButton
                     Dialog.BUILD -> vm.run(if (arm) Mode.ARM else if (header) Mode.HEADER else Mode.C)
                     else -> Unit
                 }
                 dismiss()
-            }, enabled = dialog != Dialog.LINE || validLine) { Text(s(if (dialog == Dialog.BUILD || dialog == Dialog.DELETE) title else R.string.ok)) }
+            }, enabled = (dialog != Dialog.LINE || validLine) && (dialog != Dialog.ARGS || validRun)) { Text(s(if (dialog == Dialog.BUILD || dialog == Dialog.DELETE) title else R.string.ok)) }
         },
         dismissButton = {
             if (dialog != Dialog.ABOUT && dialog != Dialog.SETTINGS)

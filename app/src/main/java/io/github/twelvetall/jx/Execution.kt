@@ -29,7 +29,7 @@ class SessionLog {
 class Execution(private val jx: Jx, private val cache: File, private val error: (String) -> Unit) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var task: Job? = null
-    private var input: Channel<String>? = null
+    private var input: Channel<ByteArray>? = null
     var active by mutableStateOf<Mode?>(null)
         private set
     var eof by mutableStateOf(false)
@@ -42,17 +42,39 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
     var artifacts by mutableStateOf(emptyList<File>())
         private set
 
+    var terminal by mutableStateOf<Terminal?>(null)
+        private set
+    var ctrl by mutableStateOf(false)
+
+    fun key(value: String) {
+        val c = value.singleOrNull()?.uppercaseChar()?.code
+        val text = if (ctrl && c != null && c in 64..95) (c - 64).toChar().toString() else value
+        ctrl = false
+        input?.trySend(text.toByteArray())
+    }
+
+    fun resize(cols: Int, rows: Int) {
+        terminal?.resize(cols, rows)
+        input?.trySend(byteArrayOf(-1, 0, rows.toByte(), 0, cols.toByte()))
+    }
+
+    fun dismissTerminal() {
+        if (active != null) stop()
+        terminal = null
+    }
+
     fun send(text: String?) {
         if (text == null) {
             eof = true
             input?.close()
-        } else input?.trySend("$text\n")
+        } else input?.trySend("$text\n".toByteArray())
     }
 
     fun stop() { task?.cancel() }
     fun close() = scope.cancel()
 
-    fun start(file: File, mode: Mode, timeout: Int, arguments: String = "") {
+    fun start(file: File, mode: Mode, timeout: Int, arguments: String = "",
+              options: RunOptions = RunOptions(), repl: Boolean = false) {
         if (active != null) return
         log = if (mode == Mode.RUN) runLog else buildLog
         log.cwd = file.parentFile!!
@@ -64,14 +86,9 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
             Mode.HEADER -> listOf(File(dest, "$name.c"), File(dest, "$name.h"))
             Mode.ARM -> listOf(File(dest, name))
         }
-        val args = if (mode == Mode.RUN) buildList {
-            add("run")
-            add(file.name)
-            if (arguments.isNotBlank()) {
-                add("--")
-                addAll(parseArguments(arguments))
-            }
-        } else buildList {
+        val args = if (repl) listOf("__pty", "repl")
+        else if (mode == Mode.RUN) options.command(file.name, arguments)
+        else buildList {
             add("build")
             add(file.name)
             if (mode == Mode.ARM) {
@@ -84,7 +101,10 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
             add("-o")
             add(products.first().path)
         }
-        val lines = Channel<String>(Channel.UNLIMITED)
+        val lines = Channel<ByteArray>(Channel.UNLIMITED)
+        val tty = if (args.first() == "__pty") Terminal() else null
+        terminal = tty
+        ctrl = false
         input = lines
         active = mode
         eof = false
@@ -96,7 +116,7 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
         log.tail = tail
         val start = SystemClock.elapsedRealtime()
         task = scope.launch {
-            val display = launch {
+            val display = if (tty != null) null else launch {
                 while (isActive) {
                     delay(150)
                     tail.snapshot()?.let { log.output = it }
@@ -109,7 +129,9 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
                     val readers = listOf(false, true).map { stderr ->
                         launch {
                             try {
-                                drain(if (stderr) p.errorStream else p.inputStream) { tail.append(it, stderr) }
+                                drain(if (stderr) p.errorStream else p.inputStream) {
+                                    if (tty == null) tail.append(it, stderr) else tty.feed(it)
+                                }
                             } catch (e: java.io.IOException) {
                                 if (p.isAlive && isActive) error(e.message.orEmpty())
                             }
@@ -117,7 +139,7 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
                     }
                     val writer = launch {
                         runCatching {
-                            val out = p.outputStream.bufferedWriter()
+                            val out = p.outputStream
                             if (mode == Mode.RUN) for (line in lines) {
                                 out.write(line)
                                 out.flush()
@@ -149,8 +171,9 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
             } catch (e: Exception) {
                 if (e !is CancellationException) error(e.message.orEmpty())
             } finally {
-                display.cancel()
+                display?.cancel()
                 tail.snapshot()?.let { log.output = it }
+                input = null
                 lines.close()
                 active = null
             }

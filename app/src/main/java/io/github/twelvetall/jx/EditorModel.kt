@@ -49,9 +49,11 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
     private var save: Job? = null
     private val server = LanguageServer(jx, space.root, { problems = it }, { tokens = it },
         { serverDown = it }, { notice = it })
+    val updates = Updates(app, viewModelScope)
     val execution = Execution(jx, app.cacheDir) { notice = it }
 
     init {
+        updates.check()
         guard {
             if (!prefs.getBoolean("seeded", false)) {
                 space.seed()
@@ -161,21 +163,26 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
 
     val arguments get() = prefs.getString("args/$path", "").orEmpty()
 
-    fun arguments(value: String): Boolean {
+    val options get() = RunOptions.decode(prefs.getString("run/$path", null))
+
+    fun arguments(value: String, run: RunOptions = options): Boolean {
         try { parseArguments(value) } catch (_: IllegalArgumentException) {
             notice = app.getString(R.string.bad_quotes)
             return false
         }
-        prefs.edit().putString("args/$path", value).apply()
+        prefs.edit().putString("args/$path", value).putString("run/$path", run.encode()).apply()
         return true
     }
 
     private fun moveArguments(target: String, dest: String?) {
         val update = prefs.edit()
         for ((key, value) in prefs.all) {
-            if (key == "args/$target" || (target.endsWith('/') && key.startsWith("args/$target"))) {
+            val kind = key.substringBefore('/')
+            if (kind != "args" && kind != "run") continue
+            val prefix = "$kind/$target"
+            if (key == prefix || (target.endsWith('/') && key.startsWith(prefix))) {
                 update.remove(key)
-                if (dest != null) update.putString("args/$dest" + key.removePrefix("args/$target"), value as String)
+                if (dest != null) update.putString("$kind/$dest" + key.removePrefix(prefix), value as String)
             }
         }
         update.apply()
@@ -203,9 +210,17 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         else if (target.endsWith('/') && "$folder/".startsWith(target)) folder = ""
     }
 
+    fun repl() = guard {
+        flush()
+        execution.start(File(space.root, "repl"), Mode.RUN, 0, repl = true)
+    }
+
     fun run(mode: Mode) = guard {
         flush()
-        execution.start(space.source(path), mode, timeout, if (mode == Mode.RUN) arguments else "")
+        val config = if (mode == Mode.RUN) options else RunOptions()
+        // An interactive program ends when its user leaves it.
+        execution.start(space.source(path), mode, if (config.terminal) 0 else timeout,
+            if (mode == Mode.RUN && !config.tasks) arguments else "", config)
         panel = if (mode == Mode.RUN) Panel.OUTPUT else Panel.BUILD
         expanded = true
     }

@@ -156,7 +156,7 @@ class FeaturesTest {
         val model = vm
         compose.runOnIdle { model.addExamples() }
         val files = model.items.filter { it.startsWith("Examples/") && it.endsWith(".jx") }
-        assertEquals(8, files.size)
+        assertEquals(11, files.size)
         for (file in files) {
             compose.runOnIdle { model.open(file); model.run(Mode.RUN) }
             waitFor { model.execution.active == null }

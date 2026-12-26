@@ -40,14 +40,14 @@ class NativeTest {
             print(formatUtc(unixMillis()))
             print(monotonicNanos())
             print(secureI32())
-            const code, err = runProcess("./missing", ["x"])
+            const code, err = runProcess("/system/bin/sh", ["-c", "exit 37"])
             if err == null { print(code) } else { print(err) }
         """.trimIndent())
         val lines = execute("run", "services.jx").lines()
         assertTrue(lines[0].startsWith("20"))
         assertTrue(lines[1].toLong() > 0)
         lines[2].toInt()
-        assertEquals("Unsupported", lines[3])
+        assertEquals("37", lines[3])
     }
 
     @Test fun buildsNeverOverwrite() {

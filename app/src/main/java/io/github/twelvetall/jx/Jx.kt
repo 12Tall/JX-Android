@@ -8,7 +8,8 @@ class Jx(context: Context) {
     private val binary = File(context.applicationInfo.nativeLibraryDir, "libjx.so")
 
     fun start(directory: File, vararg arguments: String): Process =
-        ProcessBuilder(listOf(binary.path) + arguments).apply {
+        ProcessBuilder(listOf(binary.path) +
+            (if (arguments.firstOrNull() == "run") listOf("__pipe") else emptyList()) + arguments).apply {
             directory(directory)
             environment().clear()
         }.start()

@@ -58,7 +58,7 @@
     <string name="collapse">收起面板</string>
     <string name="expand">展开面板</string>
     <string name="export_lost">应用曾被系统重启，文件没有导出。请删除刚生成的空文件，然后重新导出。</string>
-    <string name="licenses">JX Android, JX v0.8.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 或更高版本\nAndroidX、Compose、Material 3、Kotlin 和协程 · Apache-2.0\nRust 标准库 · MIT 或 Apache-2.0</string>
+    <string name="licenses">JX Android, JX v0.8.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 或更高版本\nAndroidX、Compose、Material 3、Kotlin 和协程 · Apache-2.0\nRust 标准库 · MIT 或 Apache-2.0\nSQLite 3.55.0 · 公有领域\nGson · Apache-2.0</string>
     <string name="undo">撤销</string>
     <string name="redo">重做</string>
     <string name="find_replace">查找与替换</string>
@@ -94,4 +94,25 @@
     <string name="file_actions">文件操作</string>
     <string name="searching">正在查找…</string>
     <string name="invalid_line">请输入 1 到 %1$d 之间的行号</string>
+    <string name="normal">普通</string>
+    <string name="terminal">终端</string>
+    <string name="repl">交互式 JX</string>
+    <string name="standard">默认</string>
+    <string name="safety">安全检查</string>
+    <string name="coroutines">协程</string>
+    <string name="isolated">隔离任务</string>
+    <string name="entry_points">入口名，用空格分隔</string>
+    <string name="workers">工作线程数（1–32）</string>
+    <string name="stats">输出任务统计</string>
+    <string name="network_notice">应用只为检查更新访问 GitHub，可在设置中关闭自动检查。此外，只有你运行的 JX 程序使用 std.net 时才会联网。</string>
+    <string name="auto_update">自动检查更新</string>
+    <string name="check_now">立即检查</string>
+    <string name="current_version">没有发现新版</string>
+    <string name="update_http">检查失败，HTTP %1$d</string>
+    <string name="update_timeout">检查更新超时</string>
+    <string name="update_network">无法连接 GitHub，请检查网络</string>
+    <string name="update_invalid">更新响应无效或过大</string>
+    <string name="new_version">新版 %1$s</string>
+    <string name="view_release">发布页</string>
+    <string name="ignore">忽略此版本</string>
 </resources>

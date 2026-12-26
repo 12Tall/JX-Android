@@ -58,7 +58,7 @@
     <string name="collapse">Collapse panel</string>
     <string name="expand">Expand panel</string>
     <string name="export_lost">Android restarted the app, so nothing was exported. Delete the empty file and export again.</string>
-    <string name="licenses">JX Android, JX v0.8.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 or later\nAndroidX, Compose, Material 3, Kotlin and coroutines · Apache-2.0\nRust standard library · MIT or Apache-2.0</string>
+    <string name="licenses">JX Android, JX v0.8.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 or later\nAndroidX, Compose, Material 3, Kotlin and coroutines · Apache-2.0\nRust standard library · MIT or Apache-2.0\nSQLite 3.55.0 · Public domain\nGson · Apache-2.0</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
     <string name="find_replace">Find and replace</string>
@@ -94,4 +94,25 @@
     <string name="file_actions">File actions</string>
     <string name="searching">Searching…</string>
     <string name="invalid_line">Enter a line from 1 to %1$d</string>
+    <string name="normal">Normal</string>
+    <string name="terminal">Terminal</string>
+    <string name="repl">Interactive JX</string>
+    <string name="standard">Default</string>
+    <string name="safety">Safety check</string>
+    <string name="coroutines">Coroutines</string>
+    <string name="isolated">Isolated</string>
+    <string name="entry_points">Entry names separated by spaces</string>
+    <string name="workers">Workers (1–32)</string>
+    <string name="stats">Show task statistics</string>
+    <string name="network_notice">The app contacts GitHub only to check for updates. You can disable automatic checks in Settings. Otherwise, only JX programs you run that use std.net access the network.</string>
+    <string name="auto_update">Automatically check for updates</string>
+    <string name="check_now">Check now</string>
+    <string name="current_version">No newer version found</string>
+    <string name="update_http">Update check failed (HTTP %1$d)</string>
+    <string name="update_timeout">Update check timed out</string>
+    <string name="update_network">Cannot reach GitHub. Check your network.</string>
+    <string name="update_invalid">Invalid or oversized release data</string>
+    <string name="new_version">Update %1$s</string>
+    <string name="view_release">Release page</string>
+    <string name="ignore">Ignore version</string>
 </resources>

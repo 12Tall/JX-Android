@@ -1,0 +1,783 @@
+--- /dev/null
++++ b/src/android.c
+@@ -0,0 +1,193 @@
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <netinet/in.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/prctl.h>
++#include <sys/syscall.h>
++#include <sys/wait.h>
++#include <termios.h>
++#include <unistd.h>
++
++// Resolve the Rust standard library's weak getrandom reference on API 26.
++ssize_t getrandom(void *dst, size_t len, unsigned flags) {
++    arc4random_buf(dst, len);
++    return len;
++}
++
++int jx_rename_new(int dir, const char *source, const char *dest) {
++    return syscall(SYS_renameat2, dir, source, dir, dest, RENAME_NOREPLACE);
++}
++
++_Static_assert(sizeof(struct termios) == 36 && NCCS == 19, "termios ABI");
++int jx_tcgetattr(int fd, struct termios *t) { return tcgetattr(fd, t); }
++int jx_tcsetattr(int fd, int action, const struct termios *t) { return tcsetattr(fd, action, t); }
++
++int jx_connect(const void *ip, int v6, uint16_t port, uint32_t scope) {
++    int family = v6 ? AF_INET6 : AF_INET;
++    int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++    if (fd < 0) return -1;
++    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
++    struct sockaddr_in6 b = {.sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_scope_id = scope};
++    if (v6) memcpy(&b.sin6_addr, ip, 16);
++    else memcpy(&a.sin_addr, ip, 4);
++    if (connect(fd, v6 ? (void *)&b : (void *)&a, v6 ? sizeof b : sizeof a) == 0 ||
++        errno == EINPROGRESS) return fd;
++    int error = errno;
++    close(fd);
++    errno = error;
++    return -1;
++}
++
++static void reap(pid_t pid, int *status) {
++    while (waitpid(pid, status, 0) < 0 && errno == EINTR) {}
++}
++
++// A close-on-exec pipe distinguishes exec errors from a real exit(127).
++int jx_spawn(pid_t *pid, const char *path, const void *actions, const void *attr,
++             char *const argv[], char *const envp[]) {
++    int p[2], error = 0;
++    if (pipe2(p, O_CLOEXEC)) return errno;
++    *pid = fork();
++    if (*pid == 0) {
++        close(p[0]);
++        execve(path, argv, envp);
++        error = errno;
++        while (write(p[1], &error, sizeof error) < 0 && errno == EINTR) {}
++        _exit(127);
++    }
++    if (*pid < 0) error = errno;
++    close(p[1]);
++    if (*pid > 0) {
++        ssize_t n;
++        do n = read(p[0], &error, sizeof error); while (n < 0 && errno == EINTR);
++        if (n != 0) {
++            if (n != sizeof error) error = EIO;
++            reap(*pid, NULL);
++        }
++    }
++    close(p[0]);
++    return error;
++}
++
++static volatile sig_atomic_t stopped;
++static volatile sig_atomic_t leader;
++static void stop(int sig) {
++    stopped = sig;
++    if (leader > 0) {
++        kill(leader, SIGKILL);
++        kill(-leader, SIGKILL);
++    }
++}
++
++static int pump(int master) {
++    unsigned char buf[8192];
++    ssize_t n = read(master, buf, sizeof buf);
++    if (n <= 0) return n < 0 && (errno == EAGAIN || errno == EINTR) ? 0 : -1;
++    for (int i = 0; i < n && !stopped;) {
++        ssize_t sent = write(1, buf + i, n - i);
++        if (sent > 0) i += sent;
++        else if (errno != EINTR) return -1;
++    }
++    return 1;
++}
++
++static void relay(int master, pid_t pid) {
++    unsigned char input[4096], size[4];
++    int start = 0, end = 0, pos = -1;
++    while (!stopped) {
++        siginfo_t info = {0};
++        if (!waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) && info.si_pid) break;
++        struct pollfd fds[] = {{0, end ? 0 : POLLIN, 0}, {master, POLLIN | (end ? POLLOUT : 0), 0}};
++        if (poll(fds, 2, 50) < 0) {
++            if (errno == EINTR) continue;
++            break;
++        }
++        if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
++            if (pump(master) < 0) break;
++        }
++        if (fds[1].revents & POLLOUT) {
++            int n = write(master, input + start, end - start);
++            if (n > 0) start += n;
++            else if (errno != EAGAIN && errno != EINTR) break;
++            if (start == end) start = end = 0;
++        }
++        if (!end && fds[0].revents) {
++            int n = read(0, input, sizeof input);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) { stopped = SIGHUP; break; }
++            // UTF-8 never contains FF. It prefixes two big-endian u16 dimensions.
++            for (int i = 0; i < n; i++) {
++                if (pos >= 0) {
++                    size[pos++] = input[i];
++                    if (pos == 4) {
++                        struct winsize w = {size[0]*256 + size[1], size[2]*256 + size[3], 0, 0};
++                        if (w.ws_row && w.ws_col) ioctl(master, TIOCSWINSZ, &w);
++                        pos = -1;
++                    }
++                } else if (input[i] == 255) pos = 0;
++                else input[end++] = input[i];
++            }
++        }
++    }
++}
++
++// Called once, at single-threaded driver startup. Keep the leader waitable
++// until group cleanup, so its pid cannot be reused.
++int jx_session(int pty) {
++    int master = -1, slave = -1;
++    if (pty) {
++        master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
++        if (master < 0 || grantpt(master) || unlockpt(master)) goto fail;
++        char path[128];
++        if (ptsname_r(master, path, sizeof path)) goto fail;
++        slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
++        struct winsize w = {24, 80, 0, 0};
++        if (slave < 0 || ioctl(slave, TIOCSWINSZ, &w)) goto fail;
++    }
++    struct sigaction handler = {.sa_handler = stop};
++    sigaction(SIGTERM, &handler, NULL);
++    sigaction(SIGHUP, &handler, NULL);
++    pid_t parent = getpid(), pid = fork();
++    if (pid < 0) goto fail;
++    if (!pid) {
++        signal(SIGTERM, SIG_DFL);
++        signal(SIGHUP, SIG_DFL);
++        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent || setsid() < 0) _exit(125);
++        if (pty) {
++            close(master);
++            if (ioctl(slave, TIOCSCTTY, 0)) _exit(125);
++            for (int i = 0; i < 3; i++) if (dup2(slave, i) < 0) _exit(125);
++            close(slave);
++        }
++        return -1;
++    }
++    leader = pid;
++    if (pty) {
++        close(slave);
++        relay(master, pid);
++    } else {
++        siginfo_t info;
++        while (!stopped && waitid(P_PID, pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
++    }
++    if (stopped) kill(pid, SIGKILL);
++    kill(-pid, SIGKILL);
++    int status = 0;
++    leader = 0;
++    reap(pid, &status);
++    if (pty && !stopped) while (pump(master) > 0) {}
++    if (WIFSIGNALED(status)) {
++        int sig = WTERMSIG(status);
++        signal(sig, SIG_DFL);
++        raise(sig);
++        return 128 + sig;
++    }
++    return WEXITSTATUS(status);
++fail:
++    perror("JX session");
++    return 125;
++}
+--- /dev/null
++++ b/src/android.rs
+@@ -0,0 +1,64 @@
++pub(crate) use crate::stdlib::file_io as file;
++
++pub(crate) mod stream {
++    use super::file;
++    use std::io;
++    use std::net::{SocketAddr, TcpStream};
++    use std::os::fd::FromRawFd;
++
++    #[repr(C)]
++    struct PollFd { fd: i32, events: i16, revents: i16 }
++
++    unsafe extern "C" {
++        fn poll(fds: *mut PollFd, count: u32, ms: i32) -> i32;
++        fn jx_connect(ip: *const u8, ipv6: i32, port: u16, scope: u32) -> i32;
++    }
++
++    pub(crate) fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
++        // The C helper owns the socket until connect succeeds or is in progress.
++        let fd = unsafe {
++            match addr {
++                SocketAddr::V4(a) => jx_connect(a.ip().octets().as_ptr(), 0, a.port(), 0),
++                SocketAddr::V6(a) => jx_connect(a.ip().octets().as_ptr(), 1, a.port(), a.scope_id()),
++            }
++        };
++        if fd < 0 { return Err(io::Error::last_os_error()); }
++        Ok(unsafe { TcpStream::from_raw_fd(fd) })
++    }
++
++    fn ready(fds: &mut [PollFd], ms: i32) -> io::Result<bool> {
++        match unsafe { poll(fds.as_mut_ptr(), fds.len() as u32, ms) } {
++            -1 => Err(io::Error::last_os_error()),
++            n => Ok(n != 0),
++        }
++    }
++
++    pub(crate) fn stdin_ready(ms: i32) -> io::Result<bool> {
++        ready(&mut [PollFd { fd: 0, events: 1, revents: 0 }], ms)
++    }
++
++    // The scheduler is the sole consumer/producer on the app's pipe or PTY.
++    // Probe one byte without reopening /proc or changing shared status flags.
++    pub(crate) struct Stream(PollFd);
++    impl Stream {
++        pub(crate) fn open(output: bool) -> io::Result<Self> {
++            Ok(Self(PollFd { fd: i32::from(output), events: if output { 4 } else { 1 }, revents: 0 }))
++        }
++
++        pub(crate) fn transfer(&self, output: bool, byte: &mut u8) -> io::Result<usize> {
++            if !ready(&mut [PollFd { ..self.0 }], 0)? {
++                return Err(io::ErrorKind::WouldBlock.into());
++            }
++            if output { file::write(1, &[*byte]) } else { file::read(0, std::slice::from_mut(byte)) }
++        }
++    }
++
++    pub(crate) fn wait(streams: [Option<&Stream>; 2], sockets: &[(i32, bool)], ms: i32) -> io::Result<()> {
++        let mut fds = Vec::with_capacity(2 + sockets.len());
++        fds.extend(streams.into_iter().flatten().map(|s| PollFd { ..s.0 }));
++        fds.extend(sockets.iter().map(|&(fd, write)| PollFd {
++            fd, events: if write { 4 } else { 1 }, revents: 0
++        }));
++        ready(&mut fds, ms).map(drop)
++    }
++}
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -13,6 +13,9 @@
+     target_arch = "x86_64",
+     target_pointer_width = "64"
+ ))]
++mod host;
++#[cfg(target_os = "android")]
++#[path = "android.rs"]
+ mod host;
+ mod inheritance;
+ mod lexer;
+@@ -533,6 +536,13 @@
+         .next()
+         .is_some_and(|name| Path::new(&name).file_name().is_some_and(|n| n == "jx-lsp"));
+     let mut raw = raw.peekable();
++    #[cfg(target_os = "android")]
++    if let Some(mode) = raw.next_if(|s| s == "__pty" || s == "__pipe") {
++        unsafe extern "C" { fn jx_session(pty: i32) -> i32; }
++        // Before starting any VM threads. Only the session leader continues.
++        let status = unsafe { jx_session(i32::from(mode == "__pty")) };
++        if status >= 0 { return ExitCode::from(status as u8); }
++    }
+     let json = raw.next_if(|s| s == cli_error::JSON).is_some();
+     let mut args = Vec::<String>::new();
+     if server {
+--- a/src/module.rs
++++ b/src/module.rs
+@@ -238,6 +238,7 @@
+             target_arch = "x86_64",
+             target_pointer_width = "64"
+         )))]
++        #[cfg(not(target_os = "android"))]
+         let text = {
+             let metadata =
+                 fs::metadata(&path).map_err(|e| ModuleError::at_start(&source, e.to_string()))?;
+@@ -246,6 +247,22 @@
+             }
+ 
+             fs::read_to_string(&path).map_err(|e| ModuleError::at_start(&source, e.to_string()))?
++        };
++        #[cfg(target_os = "android")]
++        let text = {
++            use crate::stdlib::file_io;
++            use std::io::Read;
++            let read = || -> std::io::Result<_> {
++                let mut file = file_io::open_read(&path)?;
++                if !file_io::regular(&file)? {
++                    return Err(std::io::Error::other("not a regular source file"));
++                }
++                let mut text = String::new();
++                file.read_to_string(&mut text)?;
++                file_io::close(file)?;
++                Ok(text)
++            };
++            read().map_err(|e| ModuleError::at_start(&source, e.to_string()))?
+         };
+         Ok(Self { path, source, text })
+     }
+--- /dev/null
++++ b/src/provider.c
+@@ -0,0 +1,120 @@
++#include "sqlite3.h"
++#include <stdint.h>
++#include <string.h>
++#include <zlib.h>
++
++typedef unsigned char byte;
++
++// The caller provides limit+1 bytes, so exactly-limit streams can reach EOF.
++int jx_zip(int pack, const byte *data, int n, byte *out, int limit) {
++    z_stream s = {.next_in = (byte *)data, .avail_in = n, .next_out = out, .avail_out = limit+1};
++    int rc = pack ? deflateInit2(&s, 6, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY)
++                  : inflateInit2(&s, 31);
++    if (rc != Z_OK) return -1;
++    rc = pack ? deflate(&s, Z_FINISH) : inflate(&s, Z_FINISH);
++    if (pack) deflateEnd(&s); else inflateEnd(&s);
++    if (!pack && rc == Z_DATA_ERROR) return -21;
++    if (s.total_out > limit) return -22;
++    if (rc != Z_STREAM_END || s.avail_in) return pack ? -1 : -21;
++    return s.total_out;
++}
++
++static int word(const byte *p) { return p[0]*256 + p[1]; }
++
++static int pack_db(sqlite3 *db, const byte *data, int n, byte *out, int limit) {
++    if (n < 5 || n % 2 == 0 || sqlite3_exec(db,
++        "CREATE TABLE registers(unit INTEGER NOT NULL, address INTEGER PRIMARY KEY, value INTEGER NOT NULL);"
++        "BEGIN", NULL, NULL, NULL)) return -23;
++    sqlite3_stmt *s;
++    if (sqlite3_prepare_v2(db, "INSERT INTO registers VALUES(?,?,?)", -1, &s, NULL)) return -23;
++    int start = word(data+1);
++    for (int i = 3; i < n; i += 2) {
++        if (sqlite3_bind_int(s, 1, data[0]) || sqlite3_bind_int(s, 2, start++) ||
++            sqlite3_bind_int(s, 3, word(data+i)) || sqlite3_step(s) != SQLITE_DONE ||
++            sqlite3_reset(s)) {
++            sqlite3_finalize(s);
++            return -23;
++        }
++    }
++    sqlite3_finalize(s);
++    if (sqlite3_exec(db, "COMMIT", NULL, NULL, NULL)) return -23;
++    sqlite3_int64 size;
++    byte *image = sqlite3_serialize(db, "main", &size, 0);
++    if (!image) return -23;
++    if (size > 0 && size <= limit) memcpy(out, image, size);
++    sqlite3_free(image);
++    return size > limit ? -22 : size > 0 ? (int)size : -23;
++}
++
++static int equals(sqlite3_stmt *s, int col, const char *str) {
++    const byte *p = sqlite3_column_text(s, col);
++    return p && sqlite3_column_bytes(s, col) == strlen(str) && !memcmp(p, str, strlen(str));
++}
++
++static int unpack_db(sqlite3 *db, const byte *data, int n, byte *out, int limit) {
++    if (n < 512 || memcmp(data, "SQLite format 3", 16)) return -23;
++    int page = word(data+16);
++    if (page == 1) page = 65536;
++    if (page < 512 || (page & (page-1)) || n % page || word(data+18) != 257 ||
++        word(data+28)*65536LL + word(data+30) != n/page) return -23;
++    if (sqlite3_deserialize(db, "main", (byte *)data, n, n, SQLITE_DESERIALIZE_READONLY) ||
++        sqlite3_exec(db, "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF", NULL, NULL, NULL)) return -23;
++
++    sqlite3_stmt *s = NULL;
++    int result = -23;
++#define CHECK(x) do { if (!(x)) goto done; } while (0)
++#define QUERY(sql) do { sqlite3_finalize(s); s = NULL; \
++    CHECK(sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK); } while (0)
++    QUERY("SELECT type,name FROM sqlite_schema LIMIT 2");
++    CHECK(sqlite3_step(s) == SQLITE_ROW && equals(s, 0, "table") && equals(s, 1, "registers"));
++    CHECK(sqlite3_step(s) == SQLITE_DONE);
++    QUERY("PRAGMA main.table_list('registers')");
++    CHECK(sqlite3_step(s) == SQLITE_ROW && equals(s, 2, "table"));
++    QUERY("PRAGMA main.table_xinfo('registers')");
++    const char *names[] = {"unit", "address", "value"};
++    for (int i = 0; i < 3; i++) {
++        CHECK(sqlite3_step(s) == SQLITE_ROW && equals(s, 1, names[i]) && equals(s, 2, "INTEGER"));
++        CHECK(sqlite3_column_int(s, 5) == (i == 1) && sqlite3_column_int(s, 6) == 0);
++    }
++    CHECK(sqlite3_step(s) == SQLITE_DONE);
++    QUERY("PRAGMA quick_check(1)");
++    CHECK(sqlite3_step(s) == SQLITE_ROW && equals(s, 0, "ok"));
++    QUERY("SELECT unit,address,value FROM registers ORDER BY address LIMIT 4097");
++    int count = 0, rc;
++    while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
++        CHECK(count < 4096 && 5 + 2*count <= limit);
++        for (int i = 0; i < 3; i++) CHECK(sqlite3_column_type(s, i) == SQLITE_INTEGER);
++        uint64_t unit = sqlite3_column_int64(s, 0), address = sqlite3_column_int64(s, 1);
++        uint64_t value = sqlite3_column_int64(s, 2);
++        CHECK(unit <= 255 && address <= 65535 && value <= 65535);
++        if (!count) { out[0] = unit; out[1] = address >> 8; out[2] = address; }
++        CHECK(unit == out[0] && address == word(out+1) + count);
++        out[3+2*count] = value >> 8;
++        out[4+2*count] = value;
++        count++;
++    }
++    CHECK(rc == SQLITE_DONE && count);
++    result = 3 + 2*count;
++done:
++    sqlite3_finalize(s);
++    return result;
++}
++
++static int progress(void *budget) { return --*(int *)budget <= 0; }
++
++int jx_snapshot(int pack, const byte *data, int n, byte *out, int limit) {
++    int result = -23, budget = 5000;
++    sqlite3 *db = NULL;
++    if (!sqlite3_open(":memory:", &db)) {
++        sqlite3_progress_handler(db, 1000, progress, &budget);
++        sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 4096);
++        sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, 4096);
++        sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0);
++        sqlite3_limit(db, SQLITE_LIMIT_COLUMN, 16);
++        if (!sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, NULL) &&
++            !sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY", NULL, NULL, NULL))
++            result = (pack ? pack_db : unpack_db)(db, data, n, out, limit);
++    }
++    sqlite3_close(db);
++    return result;
++}
+--- a/src/stdlib/file_io.rs
++++ b/src/stdlib/file_io.rs
+@@ -68,10 +68,13 @@
+ #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "android"))]
+ mod linux {
+     use super::*;
+-    use std::ffi::{CStr, c_char, c_long};
++    use std::ffi::{CStr, c_char};
++    #[cfg(not(target_os = "android"))]
++    use std::ffi::c_long;
+     use std::os::fd::{AsRawFd, FromRawFd};
+     use std::os::unix::fs::OpenOptionsExt;
+     unsafe extern "C" {
++        #[cfg(not(target_os = "android"))]
+         pub(super) fn syscall(n: c_long, ...) -> c_long;
+         fn openat(dir: i32, path: *const c_char, flags: i32, ...) -> i32;
+         fn unlinkat(dir: i32, path: *const c_char, flags: i32) -> i32;
+@@ -97,6 +100,14 @@
+     pub fn rename_new(dir: &File, temp: &CStr, dest: &CStr) -> io::Result<()> {
+         let fd = dir.as_raw_fd();
+         // SAFETY: renameat2 with RENAME_NOREPLACE on the pinned directory.
++        #[cfg(target_os = "android")]
++        let status = unsafe {
++            unsafe extern "C" {
++                fn jx_rename_new(dir: i32, temp: *const c_char, dest: *const c_char) -> i32;
++            }
++            jx_rename_new(fd, temp.as_ptr(), dest.as_ptr())
++        };
++        #[cfg(not(target_os = "android"))]
+         let status = unsafe { syscall(316, fd, temp.as_ptr(), fd, dest.as_ptr(), 1u32) };
+         if status == 0 {
+             Ok(())
+--- a/src/stdlib/fs.rs
++++ b/src/stdlib/fs.rs
+@@ -384,11 +384,12 @@
+     })())
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ fn spawn_wait(path: &str, args: &[Rc<str>]) -> ResultOf<u8> {
+     use std::ffi::{CString, c_char, c_void};
+     use std::ptr::null;
+     unsafe extern "C" {
++        #[cfg_attr(target_os = "android", link_name = "jx_spawn")]
+         fn posix_spawn(
+             pid: *mut i32,
+             path: *const c_char,
+@@ -437,7 +438,7 @@
+     Ok((status >> 8) as u8)
+ }
+ 
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "android")))]
+ fn spawn_wait(_: &str, _: &[Rc<str>]) -> ResultOf<u8> {
+     Err("Unsupported")
+ }
+--- /dev/null
++++ b/src/stdlib/industrial/android.rs
+@@ -0,0 +1,63 @@
++use super::Result;
++
++unsafe extern "C" {
++    fn jx_zip(pack: i32, data: *const u8, n: i32, out: *mut u8, limit: i32) -> i32;
++    fn jx_snapshot(pack: i32, data: *const u8, n: i32, out: *mut u8, limit: i32) -> i32;
++}
++
++pub(super) fn run(op: &'static str, data: &[u8], limit: usize) -> Result<Vec<u8>> {
++    if op == "sha256" { return Ok(sha256(data)); }
++    let mut out = vec![0; limit + 1];
++    let pack = i32::from(matches!(op, "gzip" | "pack"));
++    let f = if matches!(op, "gzip" | "gunzip") { jx_zip } else { jx_snapshot };
++    // industrial.rs bounds both lengths before dispatch; SQLite borrows data read-only.
++    match unsafe { f(pack, data.as_ptr(), data.len() as i32, out.as_mut_ptr(), limit as i32) } {
++        -21 => Err("expected one complete gzip member"),
++        -22 => Err("provider output limit exceeded"),
++        -23 => Err("invalid SQLite register snapshot"),
++        n if n >= 0 && n as usize <= limit => { out.truncate(n as usize); Ok(out) }
++        _ => Err("host provider failed"),
++    }
++}
++
++fn sha256(input: &[u8]) -> Vec<u8> {
++    const K: [u32; 64] = [
++        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
++        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
++        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
++        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
++        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
++        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
++        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
++        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
++    ];
++    let mut state: [u32; 8] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
++                               0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
++    let mut data = input.to_vec();
++    data.push(128);
++    data.resize((data.len() + 8).next_multiple_of(64) - 8, 0);
++    data.extend_from_slice(&(input.len() as u64 * 8).to_be_bytes());
++    for block in data.chunks_exact(64) {
++        let mut w = [0u32; 64];
++        for (slot, bytes) in w.iter_mut().zip(block.chunks_exact(4)) {
++            *slot = u32::from_be_bytes(bytes.try_into().unwrap());
++        }
++        for i in 16..64 {
++            let (x, y) = (w[i-15], w[i-2]);
++            let s = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
++            let t = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
++            w[i] = w[i-16].wrapping_add(s).wrapping_add(w[i-7]).wrapping_add(t);
++        }
++        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
++        for i in 0..64 {
++            let s = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
++            let t = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
++            let u = h.wrapping_add(s).wrapping_add((e & f) ^ (!e & g))
++                .wrapping_add(K[i]).wrapping_add(w[i]);
++            let v = t.wrapping_add((a & b) ^ (a & c) ^ (b & c));
++            [a,b,c,d,e,f,g,h] = [u.wrapping_add(v),a,b,c,d.wrapping_add(u),e,f,g];
++        }
++        for (s, x) in state.iter_mut().zip([a,b,c,d,e,f,g,h]) { *s = s.wrapping_add(x); }
++    }
++    state.iter().map(|x| format!("{x:08x}")).collect::<String>().into_bytes()
++}
+--- a/src/stdlib/industrial.rs
++++ b/src/stdlib/industrial.rs
+@@ -1,4 +1,5 @@
+ //! Bounded VM services for an offline register acquisition pipeline.
++#[cfg_attr(target_os = "android", path = "industrial/android.rs")]
+ mod provider;
+ mod registers;
+ 
+--- a/src/stdlib/net.rs
++++ b/src/stdlib/net.rs
+@@ -250,11 +250,7 @@
+             if left.is_zero() {
+                 return Ok(Value::Null);
+             }
+-            #[cfg(all(
+-                target_os = "linux",
+-                target_arch = "x86_64",
+-                target_pointer_width = "64"
+-            ))]
++            #[cfg(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android"))]
+             if let Err(e) = crate::host::stream::wait(
+                 [None, None],
+                 &[self.interest()?],
+@@ -263,11 +259,7 @@
+             {
+                 return Err(e);
+             }
+-            #[cfg(not(all(
+-                target_os = "linux",
+-                target_arch = "x86_64",
+-                target_pointer_width = "64"
+-            )))]
++            #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+             return Err(Error::other("network waits require Linux x86-64"));
+         }
+     }
+@@ -280,11 +272,7 @@
+             (Self::Connect, [Text(host), Int(n), Int(ms)]) => {
+                 let addr = address(host, *n)?;
+                 let ms = timeout(*ms)?;
+-                #[cfg(all(
+-                    target_os = "linux",
+-                    target_arch = "x86_64",
+-                    target_pointer_width = "64"
+-                ))]
++                #[cfg(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android"))]
+                 {
+                     let stream = crate::host::stream::connect(addr)?;
+                     return Ok(Some(Transfer {
+@@ -294,11 +282,7 @@
+                         ms,
+                     }));
+                 }
+-                #[cfg(not(all(
+-                    target_os = "linux",
+-                    target_arch = "x86_64",
+-                    target_pointer_width = "64"
+-                )))]
++                #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+                 return Err(Error::other("network waits require Linux x86-64"));
+             }
+             (Self::Accept, [Handle(s), Int(ms)]) => (s, Action::Accept, *ms),
+--- a/src/stdlib/tui/screen.rs
++++ b/src/stdlib/tui/screen.rs
+@@ -37,17 +37,9 @@
+     )
+ }
+ 
+-#[cfg(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-))]
++#[cfg(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android"))]
+ pub(crate) use linux::{close, draw, open, read};
+-#[cfg(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-))]
++#[cfg(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android"))]
+ mod linux {
+     use super::super::{
+         event::{Event, decode},
+@@ -206,35 +198,19 @@
+     }
+ }
+ 
+-#[cfg(not(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-)))]
++#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+ pub(crate) fn close() -> bool {
+     false
+ }
+-#[cfg(not(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-)))]
++#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+ pub(crate) fn open(_: bool) -> Result<bool> {
+     Ok(false)
+ }
+-#[cfg(not(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-)))]
++#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+ pub(crate) fn draw(_: &str, _: &[u8]) -> Result<i32> {
+     Err("screen is not open")
+ }
+-#[cfg(not(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-)))]
++#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+ pub(crate) fn read(_: i32) -> Result<Value> {
+     Err("screen is not open")
+ }
+--- a/src/tty.rs
++++ b/src/tty.rs
+@@ -8,11 +8,7 @@
+ use std::io::{self, StdinLock, StdoutLock};
+ 
+ // The layouts and constants below are for the Linux x86-64 libc ABI.
+-#[cfg(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-))]
++#[cfg(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android"))]
+ mod linux {
+     use super::*;
+     use std::ffi::{c_int, c_ulong};
+@@ -27,8 +23,13 @@
+         cflag: u32,
+         lflag: u32,
+         line: u8,
++        #[cfg(target_os = "android")]
++        cc: [u8; 19],
++        #[cfg(not(target_os = "android"))]
+         cc: [u8; 32],
++        #[cfg(not(target_os = "android"))]
+         ispeed: u32,
++        #[cfg(not(target_os = "android"))]
+         ospeed: u32,
+     }
+ 
+@@ -47,7 +48,9 @@
+     const VMIN: usize = 6;
+ 
+     unsafe extern "C" {
++        #[cfg_attr(target_os = "android", link_name = "jx_tcgetattr")]
+         fn tcgetattr(fd: c_int, settings: *mut Termios) -> c_int;
++        #[cfg_attr(target_os = "android", link_name = "jx_tcsetattr")]
+         fn tcsetattr(fd: c_int, action: c_int, settings: *const Termios) -> c_int;
+         fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+     }
+@@ -152,25 +155,13 @@
+     }
+ }
+ 
+-#[cfg(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-))]
++#[cfg(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android"))]
+ pub(crate) use linux::{RawMode, Terminal};
+ 
+-#[cfg(not(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-)))]
++#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+ pub(crate) enum Terminal {}
+ 
+-#[cfg(not(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-)))]
++#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+ impl Terminal {
+     pub(crate) fn detect(_: &StdinLock<'_>, _: &StdoutLock<'_>) -> Option<Self> {
+         None
+--- a/src/vm/coroutines/events.rs
++++ b/src/vm/coroutines/events.rs
+@@ -5,18 +5,10 @@
+ use std::io;
+ use std::time::{Duration, Instant};
+ 
+-#[cfg(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-))]
++#[cfg(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android"))]
+ use crate::host::stream;
+ 
+-#[cfg(not(all(
+-    target_os = "linux",
+-    target_arch = "x86_64",
+-    target_pointer_width = "64"
+-)))]
++#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"), target_os = "android")))]
+ mod stream {
+     use std::io;
+     pub enum Stream {}

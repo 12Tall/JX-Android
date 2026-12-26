@@ -70,4 +70,47 @@ class StudioTest {
         onNodeWithText("GNU LESSER GENERAL PUBLIC LICENSE", substring = true).assertExists()
         Unit
     }
+
+    @Test fun terminalKeyboardRotationAndBackgroundStop() = with(compose) {
+        val model = runOnIdle { androidx.lifecycle.ViewModelProvider(activity)[EditorModel::class.java] }
+        val job = model.execution
+        fun terminal(view: View): TerminalView? = view as? TerminalView
+            ?: (view as? ViewGroup)?.children?.firstNotNullOfOrNull(::terminal)
+        runOnIdle {
+            model.open("Hello/hello.jx")
+            model.create("terminal-output.jx", false)
+            model.edit("""
+                import {readStdin} from "std.io"
+                for i in 0..20000 {print("stream", i)}
+                print("ready")
+                const text, err=readStdin(128)
+                if err==null {print(text)}
+            """.trimIndent())
+            model.arguments("", RunOptions(terminal = true))
+            model.run(Mode.RUN)
+        }
+        val tty = job.terminal!!
+        waitUntil(20000) { tty.snapshot()!!.text().contains("ready") }
+        waitForIdle()
+        val portrait = tty.snapshot()!!
+        waitUntil(15000) {
+            tty.snapshot()!!.rows < portrait.rows || runOnIdle {
+                terminal(activity.window.decorView)?.performClick()
+                false
+            }
+        }
+        runOnIdle { activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        waitUntil(15000) { tty.snapshot()!!.cols > portrait.cols }
+        waitForIdle()
+        org.junit.Assert.assertSame(tty, job.terminal)
+        activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        waitUntil(8000) { job.active == null }
+        org.junit.Assert.assertNotEquals(0, job.result!!.code)
+        activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        runOnIdle {
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            job.dismissTerminal()
+            model.delete()
+        }
+    }
 }

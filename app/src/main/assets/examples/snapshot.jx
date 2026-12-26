@@ -1,0 +1,11 @@
+import { registerBank, readRegisters } from "std.device"
+import { sqliteSnapshot, openSnapshot } from "std.db"
+import { gzip, gunzip } from "std.compress"
+import { sha256 } from "std.crypto"
+
+const db = sqliteSnapshot(registerBank(17, 107, [42, 1024, 65535]))
+const archive = gzip(db)
+print(db.length, "->", archive.length)
+const restored = gunzip(archive, 262144)
+print(sha256(restored))
+print(readRegisters(openSnapshot(restored), 107, 3))

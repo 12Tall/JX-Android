@@ -27,9 +27,9 @@ android {
         applicationId = 'io.github.twelvetall.jx'
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = '0.2.0'
-        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+        versionCode = 4
+        versionName = '0.3.0'
+        testInstrumentationRunner = 'io.github.twelvetall.jx.OfflineRunner'
     }
     buildFeatures {
         compose = true
@@ -50,7 +50,10 @@ android {
         }
     }
     buildTypes {
-        debug { ndk { abiFilters 'arm64-v8a', 'x86_64' } }
+        debug {
+            applicationIdSuffix '.debug'
+            ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        }
         release {
             ndk { abiFilters 'arm64-v8a' }
             if (signedRelease) signingConfig = signingConfigs.release
@@ -88,6 +91,7 @@ tasks.configureEach {
 }
 
 dependencies {
+    implementation 'com.google.code.gson:gson:2.11.0'
     implementation 'androidx.activity:activity-compose:1.11.0'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0'
     implementation 'androidx.compose.material3:material3:1.4.0'
@@ -101,3 +105,13 @@ dependencies {
     androidTestImplementation 'androidx.test:runner:1.7.0'
     androidTestImplementation 'androidx.compose.ui:ui-test-junit4:1.9.3'
 }
+
+def testExamples = tasks.register('testExamples', Sync) {
+    from(rootProject.file('third_party/JX/examples')) {
+        include '*.jx', 'modules/*.jx', 'protobuf/*.jx', 'protobuf/*.proto'
+        into 'examples'
+    }
+    into layout.buildDirectory.dir('testExamples')
+}
+android.sourceSets.androidTest.assets.srcDir('build/testExamples')
+tasks.configureEach { if (name == 'preDebugAndroidTestBuild') dependsOn(testExamples) }

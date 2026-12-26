@@ -87,19 +87,6 @@
  mod linux {
      use super::*;
      use std::ffi::{CStr, c_char, c_long};
-@@ -97,7 +97,11 @@
-     pub fn rename_new(dir: &File, temp: &CStr, dest: &CStr) -> io::Result<()> {
-         let fd = dir.as_raw_fd();
-         // SAFETY: renameat2 with RENAME_NOREPLACE on the pinned directory.
--        let status = unsafe { syscall(316, fd, temp.as_ptr(), fd, dest.as_ptr(), 1u32) };
-+        #[cfg(target_arch = "aarch64")]
-+        const RENAMEAT2: i64 = 276;
-+        #[cfg(target_arch = "x86_64")]
-+        const RENAMEAT2: i64 = 316;
-+        let status = unsafe { syscall(RENAMEAT2, fd, temp.as_ptr(), fd, dest.as_ptr(), 1u32) };
-         if status == 0 {
-             Ok(())
-         } else {
 --- a/src/machine/host.rs
 +++ b/src/machine/host.rs
 @@ -66,8 +66,24 @@

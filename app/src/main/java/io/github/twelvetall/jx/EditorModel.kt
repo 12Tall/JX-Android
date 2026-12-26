@@ -315,7 +315,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
                 val value = obj?.optJSONArray("items")?.optJSONObject(0)?.getString("insertText")
                 prediction = value?.let { Prediction(cursor, it) }
             }
-            // JX v0.8.0 returns either no edit or a single full-document edit.
+            // JX v0.9.0 returns either no edit or a single full-document edit.
             "formatting" -> array?.optJSONObject(0)?.let { edit(it.getString("newText")) }
         }
     }

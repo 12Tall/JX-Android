@@ -380,6 +380,25 @@ class VmTest {
         }
     }
 
+    // Stopping also closes stdin. A program that ends on EOF first was still stopped.
+    @Test fun stopIsReportedWhenTheProgramSeesEofFirst() {
+        val p = jx.start(dir, "run", program("""
+            import {runProcess} from "std.os"
+            import {readStdin} from "std.io"
+            const _, _ = runProcess("/system/bin/sh",["-c","read a b c d e < /proc/${'$'}PPID/stat; echo driver ${'$'}d."])
+            const _, _ = readStdin(16)
+        """))
+        try {
+            val driver = Regex("driver ([0-9]+)\\.").find(Session(p).expect("."))!!.groupValues[1].toInt()
+            Os.kill(driver, OsConstants.SIGSTOP)
+            p.destroy()
+            Thread.sleep(500)
+            Os.kill(driver, OsConstants.SIGCONT)
+            assertTrue(p.awaitExit(4000))
+            assertNotEquals(0, p.exitValue())
+        } finally { if (p.isAlive) p.stopAndWait() }
+    }
+
     @Test fun stopAndTimeoutReapChildren() {
         val file = program("""
             import {runProcess} from "std.os"

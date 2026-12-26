@@ -24,7 +24,7 @@ class NativeTest {
     }
 
     @Test fun versionAndExamples() {
-        assertTrue(execute("--version").contains("0.8.0"))
+        assertTrue(execute("--version").contains("0.9.0"))
         examples.forEach { (name, text) ->
             File(dir, name).apply { parentFile!!.mkdirs(); writeText(text) }
         }

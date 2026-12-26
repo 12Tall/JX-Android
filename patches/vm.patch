@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/src/android.c
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,199 @@
 +#define _GNU_SOURCE
 +#include <errno.h>
 +#include <fcntl.h>
@@ -186,6 +186,8 @@
 +    int status = 0;
 +    leader = 0;
 +    reap(pid, &status);
++    // The parent also closes stdin, so the program can end before the signal gets here.
++    if (stopped && !WIFSIGNALED(status)) status = SIGKILL;
 +    if (pty && !stopped) while (pump(master) > 0) {}
 +    if (WIFSIGNALED(status)) {
 +        int sig = WTERMSIG(status);

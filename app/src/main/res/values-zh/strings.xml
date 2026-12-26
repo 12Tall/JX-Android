@@ -58,7 +58,7 @@
     <string name="collapse">收起面板</string>
     <string name="expand">展开面板</string>
     <string name="export_lost">应用曾被系统重启，文件没有导出。请删除刚生成的空文件，然后重新导出。</string>
-    <string name="licenses">JX Android, JX v0.8.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 或更高版本\nAndroidX、Compose、Material 3、Kotlin 和协程 · Apache-2.0\nRust 标准库 · MIT 或 Apache-2.0\nSQLite 3.55.0 · 公有领域\nGson · Apache-2.0</string>
+    <string name="licenses">JX Android, JX v0.9.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 或更高版本\nAndroidX、Compose、Material 3、Kotlin 和协程 · Apache-2.0\nRust 标准库 · MIT 或 Apache-2.0\nSQLite 3.55.0 · 公有领域\nGson · Apache-2.0</string>
     <string name="undo">撤销</string>
     <string name="redo">重做</string>
     <string name="find_replace">查找与替换</string>

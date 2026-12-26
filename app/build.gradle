@@ -1,0 +1,103 @@
+plugins {
+    id 'com.android.application' version '9.5.3'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
+}
+
+def signing = new Properties()
+def outside = { path ->
+    def file = new File(path).canonicalFile
+    if (file.toPath().startsWith(rootDir.canonicalFile.toPath())) {
+        throw new GradleException('Keep signing files outside the project')
+    }
+    file
+}
+def propertiesPath = System.getenv('JX_SIGNING_PROPERTIES')
+if (propertiesPath) outside(propertiesPath).withInputStream { signing.load(it) }
+['STORE_FILE', 'STORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD'].each { key ->
+    def value = System.getenv("JX_${key}")
+    if (value) signing[key] = value
+}
+def signedRelease = ['STORE_FILE', 'STORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD'].every { signing[it] }
+
+android {
+    namespace = 'io.github.twelvetall.jx'
+    compileSdk = 36
+    ndkVersion = '28.2.13676358'
+    defaultConfig {
+        applicationId = 'io.github.twelvetall.jx'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1.0'
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        if (signedRelease) {
+            release {
+                storeFile = outside(signing.STORE_FILE)
+                storePassword = signing.STORE_PASSWORD
+                keyAlias = signing.KEY_ALIAS
+                keyPassword = signing.KEY_PASSWORD
+            }
+        }
+    }
+    buildTypes {
+        debug { ndk { abiFilters 'arm64-v8a', 'x86_64' } }
+        release {
+            ndk { abiFilters 'arm64-v8a' }
+            if (signedRelease) signingConfig = signingConfigs.release
+            minifyEnabled = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += '**/libjx.so'
+        }
+    }
+    sourceSets.main.jniLibs.srcDirs = [rootProject.file('build/jx/arm64-v8a/jniLibs')]
+    sourceSets.debug.jniLibs.srcDirs = [rootProject.file('build/jx/x86_64/jniLibs')]
+}
+
+def nativeTasks = ['arm64-v8a', 'x86_64'].collect { abi ->
+    tasks.register("compileJx" + abi.replaceAll('[-_]', ''), Exec) {
+        workingDir rootDir
+        commandLine 'bash', 'scripts/build-jx.sh', abi
+        inputs.files(rootProject.file('scripts/build-jx.sh'), rootProject.fileTree('patches'))
+        inputs.property('revision', providers.exec {
+            workingDir rootDir
+            commandLine 'git', '-C', 'third_party/JX', 'rev-parse', 'HEAD'
+        }.standardOutput.asText)
+        inputs.property('rustc', providers.exec { commandLine 'rustc', '-V' }.standardOutput.asText)
+        inputs.property('ndk', android.ndkVersion)
+        outputs.file(rootProject.file("build/jx/$abi/jniLibs/$abi/libjx.so"))
+    }
+}
+tasks.configureEach {
+    if (name == 'preDebugBuild') dependsOn(nativeTasks)
+    if (name == 'preReleaseBuild') dependsOn(nativeTasks.first())
+}
+
+dependencies {
+    implementation 'androidx.activity:activity-compose:1.11.0'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0'
+    implementation 'androidx.compose.material3:material3:1.4.0'
+    implementation 'androidx.compose.material:material-icons-core:1.7.8'
+    implementation 'androidx.documentfile:documentfile:1.1.0'
+    implementation 'io.github.rosemoe:editor:0.24.6'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4:1.9.3'
+}

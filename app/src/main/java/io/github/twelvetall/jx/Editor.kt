@@ -4,22 +4,18 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.compose.ui.res.stringResource as s
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
@@ -101,6 +97,24 @@ class StudioEditor(context: Context) : CodeEditor(context) {
         val text = predicted()?.text ?: return false
         insertText(text, text.length)
         return true
+    }
+
+    // Replacing a selection is one step for undo.
+    fun type(value: String) {
+        text.beginBatchEdit()
+        try { insertText(value, value.length) } finally { text.endBatchEdit() }
+    }
+
+    // The on-screen keys follow the same path as a hardware keyboard.
+    fun press(code: Int, meta: Int) {
+        val now = SystemClock.uptimeMillis()
+        fun send(action: Int, key: Int) = dispatchKeyEvent(KeyEvent(now, now, action, key, 0, meta))
+        // Sora tracks Shift by its own key events instead of the meta state.
+        val shift = meta and KeyEvent.META_SHIFT_ON != 0
+        if (shift) send(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT)
+        send(KeyEvent.ACTION_DOWN, code)
+        send(KeyEvent.ACTION_UP, code)
+        if (shift) dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0))
     }
 
     override fun indentOrCommitTab() { if (!acceptPrediction()) super.indentOrCommitTab() }
@@ -217,7 +231,7 @@ fun Editor(vm: EditorModel, dark: Boolean, modifier: Modifier, capture: (StudioE
 }
 
 @Composable
-fun Symbols(vm: EditorModel, view: StudioEditor?) {
+fun Symbols(vm: EditorModel, view: StudioEditor?, compact: Boolean) {
     val prediction = vm.prediction
     if (vm.completions.isNotEmpty() || prediction != null) {
         LazyRow {
@@ -239,31 +253,37 @@ fun Symbols(vm: EditorModel, view: StudioEditor?) {
             }
         }
     }
-    Row(Modifier.fillMaxWidth()) {
-        HistoryButton("↶", s(R.string.undo), view?.undoAvailable == true) { view?.undo() }
-        HistoryButton("↷", s(R.string.redo), view?.redoAvailable == true) { view?.redo() }
-        VerticalDivider(Modifier.height(48.dp))
-        SymbolKeys(view)
-    }
+    EditorKeys(vm, view, compact)
 }
 
 @Composable
-private fun HistoryButton(symbol: String, label: String, enabled: Boolean, action: () -> Unit) {
-    TextButton(action, Modifier.size(48.dp).semantics { contentDescription = label },
-        enabled = enabled, contentPadding = PaddingValues(0.dp)) { Text(symbol, fontSize = 24.sp) }
-}
-
-@Composable
-private fun SymbolKeys(view: StudioEditor?) {
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
-        for (key in listOf("Tab") + "{}()[]=;:.,\"<>+-*/_".map { it.toString() }) {
-            TextButton(
-                onClick = {
-                    val value = if (key == "Tab") "\t" else key
-                    if (key != "Tab" || view?.acceptPrediction() != true) view?.insertText(value, value.length)
-                },
-                modifier = Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)
-            ) { Text(key, fontFamily = FontFamily.Monospace) }
-        }
+private fun EditorKeys(vm: EditorModel, view: StudioEditor?, compact: Boolean) {
+    var ctrl by remember(vm.path) { mutableStateOf(false) }
+    var shift by remember(vm.path) { mutableStateOf(false) }
+    fun press(code: Int) {
+        view?.press(code, (if (ctrl) KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON else 0) or
+            (if (shift) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0))
+        ctrl = false
+        shift = false
     }
+    fun key(label: String, code: Int) = Cap(label) { press(code) }
+    fun symbols(text: String) = text.map { c -> Cap(c.toString(), accent = false) { view?.type(c.toString()) } }
+    KeyDeck(
+        start = listOf(
+            Cap("↶", s(R.string.undo), enabled = view?.undoAvailable == true) { view?.undo() },
+            Cap("↷", s(R.string.redo), enabled = view?.redoAvailable == true) { view?.redo() },
+            key("Home", KeyEvent.KEYCODE_MOVE_HOME)),
+        strip = symbols("{}()[]=;:.,\"<>"),
+        end = listOf(key("End", KeyEvent.KEYCODE_MOVE_END),
+            Cap("⏎", s(R.string.enter_key)) { press(KeyEvent.KEYCODE_ENTER) }),
+        modifiers = listOf(
+            Cap("Tab") {
+                if (shift) press(KeyEvent.KEYCODE_TAB)
+                else if (view?.acceptPrediction() != true) view?.type("\t")
+            },
+            Cap("Ctrl", selected = ctrl) { ctrl = !ctrl },
+            Cap("Shift", selected = shift) { shift = !shift }),
+        more = symbols("+-*/_!&|?'`$1234567890") + listOf(
+            key("PgUp", KeyEvent.KEYCODE_PAGE_UP), key("PgDn", KeyEvent.KEYCODE_PAGE_DOWN)),
+        enabled = view != null, compact = compact, move = ::press)
 }

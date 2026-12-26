@@ -280,7 +280,7 @@ private fun Studio(vm: EditorModel, dark: Boolean) {
                     }
                     if (!compact || vm.expanded) PanelBar(vm)
                     if (vm.expanded) PanelContent(vm, Modifier.weight(1f), ::export, ::share)
-                    if (hasFile && !(compact && vm.expanded) && !(find && this@BoxWithConstraints.maxHeight < 250.dp)) Symbols(vm, editor)
+                    if (hasFile && !(compact && vm.expanded) && !(find && this@BoxWithConstraints.maxHeight < 250.dp)) Symbols(vm, editor, compact)
                 }
             }
         }

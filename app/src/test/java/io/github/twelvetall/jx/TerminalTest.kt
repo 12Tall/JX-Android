@@ -5,6 +5,20 @@ import org.junit.Test
 import kotlin.random.Random
 
 class TerminalTest {
+    @Test fun oneShotModifiers() {
+        assertEquals("\u0003", encodeKey("c", ctrl = true))
+        assertEquals("\u001bx", encodeKey("x", alt = true))
+        assertEquals("!", encodeKey("1", shift = true))
+        assertEquals("\u001b[Z", encodeKey("\t", shift = true))
+        assertEquals("\u001b[1;5C", encodeKey("\u001b[C", ctrl = true))
+        assertEquals("\u001b[1;2H", encodeKey("\u001b[H", shift = true))
+        assertEquals("\u001b[5;3~", encodeKey("\u001b[5~", alt = true))
+        assertEquals("\u001b[A", encodeKey("\u001b[A"))
+        // A word committed by the input method is not a key.
+        assertEquals("你好", encodeKey("你好", ctrl = true, shift = true, alt = true))
+        assertEquals("", encodeKey("", shift = true))
+    }
+
     @Test fun chunksAndWidth() {
         val tty = Terminal(5, 2)
         val data = "a中😀\u001b[1;32mX\u001b[0m"

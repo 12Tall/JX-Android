@@ -5,6 +5,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.core.view.children
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -49,7 +50,9 @@ class InteractionTest {
         waitForIdle()
         assertSame(original, job.terminal)
         onNodeWithText("Tab").performClick()
-        onNodeWithText("→").performClick()
+        onNodeWithTag("pad").performClick()
+        onNodeWithContentDescription(activity.getString(R.string.pad_right)).performClick()
+        onNodeWithContentDescription(activity.getString(R.string.pad_right)).assertDoesNotExist()
         type("q")
         waitUntil(10000) { job.active == null }
         assertEquals(0, job.result?.code)
@@ -62,6 +65,24 @@ class InteractionTest {
         onNodeWithText("Tab").performClick()
         type("(123)\n")
         expect("\n123")
+        // One-shot Shift, a drag on the pad and the fixed keys edit the same line.
+        type("7")
+        onNodeWithText("Shift").performClick()
+        onNodeWithText("8").assertDoesNotExist()
+        onAllNodesWithText("*").onFirst().performScrollTo().performClick()
+        waitUntil(5000) { onAllNodesWithText("8").fetchSemanticsNodes().size == 1 }
+        type("6+1")
+        onNodeWithTag("pad").performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(-40.dp.toPx(), 0f))
+            up()
+        }
+        type("2")
+        onNodeWithText("Home").performClick()
+        type("1+")
+        onNodeWithText("End").performClick()
+        onNodeWithContentDescription(activity.getString(R.string.enter_key)).performClick()
+        expect("1+7*6+21\n64")
         type(".exit\n")
         waitUntil(10000) { job.active == null }
         assertEquals(0, job.result?.code)

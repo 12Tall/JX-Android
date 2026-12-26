@@ -45,12 +45,27 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
     var terminal by mutableStateOf<Terminal?>(null)
         private set
     var ctrl by mutableStateOf(false)
+    var shift by mutableStateOf(false)
+    var alt by mutableStateOf(false)
 
     fun key(value: String) {
-        val c = value.singleOrNull()?.uppercaseChar()?.code
-        val text = if (ctrl && c != null && c in 64..95) (c - 64).toChar().toString() else value
-        ctrl = false
+        val text = encodeKey(value, ctrl, shift, alt)
+        clearModifiers()
         input?.trySend(text.toByteArray())
+    }
+
+    private fun clearModifiers() {
+        ctrl = false
+        shift = false
+        alt = false
+    }
+
+    // Pasted text is typed, so control characters such as Escape are dropped.
+    fun paste(text: String) {
+        clearModifiers()
+        val typed = text.replace("\r\n", "\r").replace('\n', '\r')
+            .filter { it == '\r' || it == '\t' || !it.isISOControl() }
+        if (typed.isNotEmpty()) input?.trySend(typed.toByteArray())
     }
 
     // Mouse reports are not typed keys, so a pending Ctrl must survive them.
@@ -107,7 +122,7 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
         val lines = Channel<ByteArray>(Channel.UNLIMITED)
         val tty = if (args.first() == "__pty") Terminal() else null
         terminal = tty
-        ctrl = false
+        clearModifiers()
         input = lines
         active = mode
         eof = false

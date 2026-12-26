@@ -116,4 +116,11 @@
     <string name="new_version">新版 %1$s</string>
     <string name="view_release">发布页</string>
     <string name="ignore">忽略此版本</string>
+    <string name="paste">粘贴</string>
+    <string name="enter_key">回车</string>
+    <string name="pad_hint">拖动发送方向键，轻点选择方向，按住方向键连发</string>
+    <string name="pad_up">向上</string>
+    <string name="pad_right">向右</string>
+    <string name="pad_down">向下</string>
+    <string name="pad_left">向左</string>
 </resources>

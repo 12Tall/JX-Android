@@ -107,6 +107,44 @@ class FeaturesTest {
         compose.runOnIdle { model.assist = true; model.delete() }
     }
 
+    @Test fun editorKeys() {
+        val model = vm
+        compose.runOnIdle {
+            model.create("keys.jx", false)
+            model.edit("ab\ncd")
+        }
+        compose.waitForIdle()
+        val view = compose.runOnIdle { editor()!!.apply { setSelection(1, 2) } }
+        fun at() = compose.runOnIdle { view.position() }
+        fun tap(text: String) = compose.onNodeWithText(text).performClick()
+        fun arrow(id: Int) {
+            compose.onNodeWithTag("pad").performClick()
+            compose.onNodeWithContentDescription(label(id)).performClick()
+        }
+        tap("Home")
+        assertEquals(Point(1, 0), at())
+        arrow(R.string.pad_up)
+        assertEquals(Point(0, 0), at())
+        tap("End")
+        assertEquals(Point(0, 2), at())
+        tap("Shift")
+        arrow(R.string.pad_left)
+        assertTrue(compose.runOnIdle { view.cursor.isSelected })
+        tap("[")
+        assertEquals("a[\ncd", model.text)
+        // Shift applied once. The pad moves again without selecting.
+        arrow(R.string.pad_left)
+        assertFalse(compose.runOnIdle { view.cursor.isSelected })
+        button(R.string.undo).performClick()
+        assertEquals("ab\ncd", model.text)
+        tap("Ctrl")
+        tap("End")
+        assertEquals(Point(1, 2), at())
+        button(R.string.enter_key).performClick()
+        assertEquals("ab\ncd\n", model.text)
+        compose.runOnIdle { model.delete() }
+    }
+
     @Test fun findAndUndo() {
         val model = vm
         compose.runOnIdle {

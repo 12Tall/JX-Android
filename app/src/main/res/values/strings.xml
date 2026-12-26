@@ -116,4 +116,11 @@
     <string name="new_version">Update %1$s</string>
     <string name="view_release">Release page</string>
     <string name="ignore">Ignore version</string>
+    <string name="paste">Paste</string>
+    <string name="enter_key">Enter</string>
+    <string name="pad_hint">Drag to move or tap to choose an arrow, hold an arrow to repeat</string>
+    <string name="pad_up">Up</string>
+    <string name="pad_right">Right</string>
+    <string name="pad_down">Down</string>
+    <string name="pad_left">Left</string>
 </resources>

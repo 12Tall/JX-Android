@@ -1,5 +1,6 @@
 package io.github.twelvetall.jx
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -10,42 +11,85 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.*
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource as s
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
 
-private val keys = mapOf("Esc" to "\u001b", "Tab" to "\t", "Ctrl" to "",
-    "←" to "\u001b[D", "↑" to "\u001b[A", "↓" to "\u001b[B", "→" to "\u001b[C")
+private const val MORE = ". / PgUp PgDn - : | ~ ^C Paste _ = @ \\ , ; ' \" [ ] ( ) { } < > + *"
+
+private fun sequence(code: Int) = when (code) {
+    KeyEvent.KEYCODE_DPAD_UP -> "\u001b[A"
+    KeyEvent.KEYCODE_DPAD_DOWN -> "\u001b[B"
+    KeyEvent.KEYCODE_DPAD_RIGHT -> "\u001b[C"
+    KeyEvent.KEYCODE_DPAD_LEFT -> "\u001b[D"
+    KeyEvent.KEYCODE_MOVE_HOME -> "\u001b[H"
+    KeyEvent.KEYCODE_MOVE_END -> "\u001b[F"
+    KeyEvent.KEYCODE_PAGE_UP -> "\u001b[5~"
+    KeyEvent.KEYCODE_PAGE_DOWN -> "\u001b[6~"
+    KeyEvent.KEYCODE_ENTER -> "\r"
+    KeyEvent.KEYCODE_DEL -> "\u007f"
+    KeyEvent.KEYCODE_TAB -> "\t"
+    KeyEvent.KEYCODE_ESCAPE -> "\u001b"
+    else -> null
+}
 
 @Composable
 fun TerminalPanel(job: Execution, tty: Terminal) {
     BackHandler { job.dismissTerminal() }
-    Column(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = maxHeight < 300.dp
         val result = job.runLog.result
-        if (result != null) Text((if (result.timeout) s(R.string.timed_out) + " · " else "") +
-            s(R.string.finished, result.code, result.time), Modifier.padding(6.dp))
-        AndroidView({ TerminalView(it).apply { bind(tty, job) } },
-            Modifier.weight(1f).fillMaxWidth())
-        Row(Modifier.fillMaxWidth()) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                for ((label, code) in keys) TextButton({
-                    if (label == "Ctrl") job.ctrl = !job.ctrl else job.key(code)
-                }, Modifier.width(44.dp), enabled = job.active != null,
-                    contentPadding = PaddingValues(0.dp)) {
-                    Text(if (job.ctrl && label == "Ctrl") "✓Ctrl" else label)
-                }
+        @Composable fun close() = TextButton(job::dismissTerminal) {
+            Text(s(if (job.active != null) R.string.stop else R.string.close))
+        }
+        Column(Modifier.fillMaxSize()) {
+            if (!compact) Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (result == null) "JX" else (if (result.timeout) s(R.string.timed_out) + " · " else "") +
+                    s(R.string.finished, result.code, result.time), Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1)
+                close()
             }
-            TextButton(job::dismissTerminal) {
-                Text(s(if (job.active != null) R.string.stop else R.string.close))
-            }
+            AndroidView({ TerminalView(it).apply { bind(tty, job) } },
+                Modifier.weight(1f).fillMaxWidth())
+            TerminalKeys(job, compact) { close() }
         }
     }
+}
+
+@Composable
+private fun TerminalKeys(job: Execution, compact: Boolean, close: @Composable () -> Unit) {
+    val context = LocalContext.current
+    fun key(label: String, code: Int) = Cap(label) { job.key(sequence(code)!!) }
+    fun character(value: String) = Cap(if (job.shift) shifted(value) else value, accent = false) { job.key(value) }
+    val paste = s(R.string.paste)
+    KeyDeck(
+        start = listOf(key("Esc", KeyEvent.KEYCODE_ESCAPE), key("Home", KeyEvent.KEYCODE_MOVE_HOME)),
+        strip = "1234567890".map { character(it.toString()) },
+        end = listOf(key("End", KeyEvent.KEYCODE_MOVE_END),
+            Cap("⏎", s(R.string.enter_key)) { job.key("\r") }),
+        modifiers = listOf(key("Tab", KeyEvent.KEYCODE_TAB),
+            Cap("Ctrl", selected = job.ctrl) { job.ctrl = !job.ctrl },
+            Cap("Shift", selected = job.shift) { job.shift = !job.shift },
+            Cap("Alt", selected = job.alt) { job.alt = !job.alt }),
+        more = MORE.split(' ').map { label ->
+            when (label) {
+                "PgUp" -> key(label, KeyEvent.KEYCODE_PAGE_UP)
+                "PgDn" -> key(label, KeyEvent.KEYCODE_PAGE_DOWN)
+                "^C" -> Cap(label) { job.key("\u0003") }
+                "Paste" -> Cap(paste) {
+                    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                    if (clip != null && clip.itemCount > 0) job.paste(clip.getItemAt(0).coerceToText(context).toString())
+                }
+                else -> character(label)
+            }
+        },
+        enabled = job.active != null, compact = compact, move = { job.key(sequence(it)!!) }, trailing = close)
 }
 
 class TerminalView(context: Context) : View(context) {
@@ -169,21 +213,11 @@ class TerminalView(context: Context) : View(context) {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val key = when (keyCode) {
-            KeyEvent.KEYCODE_ENTER -> "\r"
-            KeyEvent.KEYCODE_DEL -> "\u007f"
-            KeyEvent.KEYCODE_TAB -> "\t"
-            KeyEvent.KEYCODE_ESCAPE -> "\u001b"
-            KeyEvent.KEYCODE_DPAD_LEFT -> "\u001b[D"
-            KeyEvent.KEYCODE_DPAD_RIGHT -> "\u001b[C"
-            KeyEvent.KEYCODE_DPAD_UP -> "\u001b[A"
-            KeyEvent.KEYCODE_DPAD_DOWN -> "\u001b[B"
-            else -> {
-                val c = event.getUnicodeChar(if (event.isCtrlPressed) 0 else event.metaState)
-                if (c <= 0) return super.onKeyDown(keyCode, event)
-                if (event.isCtrlPressed) job.ctrl = true
-                String(Character.toChars(c))
-            }
+        val key = sequence(keyCode) ?: run {
+            val c = event.getUnicodeChar(if (event.isCtrlPressed) 0 else event.metaState)
+            if (c <= 0) return super.onKeyDown(keyCode, event)
+            if (event.isCtrlPressed) job.ctrl = true
+            String(Character.toChars(c))
         }
         job.key(key)
         return true

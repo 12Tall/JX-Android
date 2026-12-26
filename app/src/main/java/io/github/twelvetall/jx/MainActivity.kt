@@ -366,6 +366,7 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
     val validRun = !run.tasks || runCatching { run.command(vm.path, "") }.isSuccess
     var arm by remember { mutableStateOf(false) }
     var header by remember { mutableStateOf(false) }
+    var noAlloc by remember { mutableStateOf(false) }
     var license by remember { mutableStateOf<String?>(null) }
     AlertDialog(onDismissRequest = dismiss, title = { Text(s(title)) },
         text = {
@@ -469,10 +470,11 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
                                 Text(s(name))
                             }
                         }
-                        if (!arm) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(header, { header = it })
-                            Text(s(R.string.header))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (arm) Checkbox(noAlloc, { noAlloc = it }) else Checkbox(header, { header = it })
+                            Text(s(if (arm) R.string.no_alloc else R.string.header))
                         }
+                        if (arm) Text(s(R.string.no_alloc_note), style = MaterialTheme.typography.bodySmall)
                         Text(s(R.string.build_note))
                     }
                     else -> {
@@ -494,7 +496,11 @@ private fun StudioDialog(vm: EditorModel, dialog: Dialog, target: String, dismis
                     Dialog.DELETE -> vm.delete(target)
                     Dialog.LINE -> vm.jump = Point(value.toInt() - 1, 0)
                     Dialog.ARGS -> if (!vm.arguments(if (run.tasks) vm.arguments else value, run)) return@TextButton
-                    Dialog.BUILD -> vm.run(if (arm) Mode.ARM else if (header) Mode.HEADER else Mode.C)
+                    Dialog.BUILD -> vm.run(when {
+                        arm -> if (noAlloc) Mode.NO_ALLOC else Mode.ARM
+                        header -> Mode.HEADER
+                        else -> Mode.C
+                    })
                     else -> Unit
                 }
                 dismiss()

@@ -41,6 +41,8 @@
     <string name="c_source">C11 source</string>
     <string name="header">Include header</string>
     <string name="linux">Linux ARM64 program</string>
+    <string name="no_alloc">Forbid memory allocation</string>
+    <string name="no_alloc_note">Rejects code that can allocate managed memory, such as arrays, structs and string concatenation. Stack use is not limited.</string>
     <string name="build_note">Export or share only. Build products cannot run in this app.</string>
     <string name="completion">Complete</string>
     <string name="hover">Hover info</string>

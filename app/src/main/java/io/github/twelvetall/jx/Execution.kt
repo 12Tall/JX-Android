@@ -7,7 +7,7 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
-enum class Mode { RUN, C, HEADER, ARM }
+enum class Mode { RUN, C, HEADER, ARM, NO_ALLOC }
 data class Exit(val code: Int, val time: Long, val timeout: Boolean)
 
 class SessionLog {
@@ -102,16 +102,17 @@ class Execution(private val jx: Jx, private val cache: File, private val error: 
             Mode.RUN -> emptyList()
             Mode.C -> listOf(File(dest, "$name.c"))
             Mode.HEADER -> listOf(File(dest, "$name.c"), File(dest, "$name.h"))
-            Mode.ARM -> listOf(File(dest, name))
+            Mode.ARM, Mode.NO_ALLOC -> listOf(File(dest, name))
         }
         val args = if (repl) listOf("__pty", "repl")
         else if (mode == Mode.RUN) options.command(file.name, arguments)
         else buildList {
             add("build")
             add(file.name)
-            if (mode == Mode.ARM) {
+            if (mode == Mode.ARM || mode == Mode.NO_ALLOC) {
                 add("--backend=jx")
                 add("--target=aarch64-linux")
+                if (mode == Mode.NO_ALLOC) add("--no-alloc")
             } else {
                 add("--backend=c")
                 if (mode == Mode.HEADER) add("--header=${products.last()}")

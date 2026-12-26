@@ -25,6 +25,41 @@ class FeaturesTest {
     private fun editor(view: View = compose.activity.window.decorView): StudioEditor? =
         view as? StudioEditor ?: (view as? ViewGroup)?.children?.firstNotNullOfOrNull(::editor)
 
+    @Test fun noAllocBuild() {
+        val model = vm
+        fun build() {
+            button(R.string.build).performClick()
+            compose.onNodeWithText(label(R.string.no_alloc)).assertDoesNotExist()
+            compose.onNodeWithText(label(R.string.linux)).performClick()
+            compose.onNodeWithText(label(R.string.no_alloc)).assertIsDisplayed()
+            compose.onNode(isToggleable()).assertIsOff().performClick().assertIsOn()
+            compose.onNode(hasText(label(R.string.build)) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+            waitFor { model.execution.buildLog.result != null && model.execution.active == null }
+        }
+        compose.runOnIdle {
+            model.create("alloc.jx", false)
+            model.edit("fn twice(n: i32): i32 => n * 2\nprint(twice(21))\n")
+        }
+        waitFor { model.path.endsWith("alloc.jx") }
+        build()
+        assertEquals(model.execution.output.toString(), 0, model.execution.result?.code)
+        assertEquals(1, model.execution.artifacts.count { it.length() > 0 })
+        compose.runOnIdle {
+            model.execution.buildLog.clear()
+            model.edit("const items = [1, 2]\nprint(items.length)\n")
+        }
+        build()
+        assertNotEquals(0, model.execution.result?.code)
+        assertTrue(model.execution.artifacts.isEmpty())
+        val row = model.execution.output.rows.first { "--no-alloc" in it.text }
+        assertEquals(0, location(row.text)?.point?.line)
+        // The same code builds without the switch.
+        compose.runOnIdle { model.run(Mode.ARM) }
+        waitFor { model.execution.active == null }
+        assertEquals(model.execution.output.toString(), 0, model.execution.result?.code)
+        compose.runOnIdle { model.delete() }
+    }
+
     @Test fun language() {
         val model = vm
         val cursor = Point(1, 7)

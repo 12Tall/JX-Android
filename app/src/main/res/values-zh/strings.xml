@@ -41,6 +41,8 @@
     <string name="c_source">C11 源码</string>
     <string name="header">同时生成头文件</string>
     <string name="linux">Linux ARM64 程序</string>
+    <string name="no_alloc">禁止内存分配</string>
+    <string name="no_alloc_note">编译时拒绝会分配托管内存的代码，如数组、结构体和字符串拼接。不限制调用栈。</string>
     <string name="build_note">产物仅供导出或分享，不能在应用内运行。</string>
     <string name="completion">补全</string>
     <string name="hover">悬停信息</string>

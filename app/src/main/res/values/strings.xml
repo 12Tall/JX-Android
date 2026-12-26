@@ -58,7 +58,7 @@
     <string name="collapse">Collapse panel</string>
     <string name="expand">Expand panel</string>
     <string name="export_lost">Android restarted the app, so nothing was exported. Delete the empty file and export again.</string>
-    <string name="licenses">JX Android, JX v0.9.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 or later\nAndroidX, Compose, Material 3, Kotlin and coroutines · Apache-2.0\nRust standard library · MIT or Apache-2.0\nSQLite 3.55.0 · Public domain\nGson · Apache-2.0</string>
+    <string name="licenses">JX Android, JX v0.10.0 · MIT\nSora Editor 0.24.6 · LGPL-2.1 or later\nAndroidX, Compose, Material 3, Kotlin and coroutines · Apache-2.0\nRust standard library · MIT or Apache-2.0\nSQLite 3.55.0 · Public domain\nGson · Apache-2.0</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
     <string name="find_replace">Find and replace</string>

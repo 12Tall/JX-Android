@@ -1,6 +1,6 @@
-# JX Android 0.6.0
+# JX Android 0.6.1
 
-在 Android 8.0（API 26）及以上设备上离线编辑、检查、运行和编译 [JX](https://github.com/12Tall/JX/tree/v0.9.0)。应用内置 JX v0.9.0，启动和使用语言服务无需下载工具链。文件交换使用系统文件选择器和 FileProvider，无需存储权限。
+在 Android 8.0（API 26）及以上设备上离线编辑、检查、运行和编译 [JX](https://github.com/12Tall/JX/tree/v0.10.0)。应用内置 JX v0.10.0，启动和使用语言服务无需下载工具链。文件交换使用系统文件选择器和 FileProvider，无需存储权限。
 
 应用申请 INTERNET 权限，只为检查更新访问 GitHub。此外，只有你运行的 JX 程序使用 `std.net` 时才会联网。启动时默认在后台检查预发布版，检查成功后 24 小时内不再检查，失败则下次启动重试，可在设置关闭。“关于”可立即检查。新版提示可忽略或用浏览器打开发布页，应用不下载安装包。
 
@@ -15,7 +15,7 @@
 - 普通模式逐行发送输入，用 EOF 关闭输入。终端模式支持 UTF-8、颜色、鼠标点击与拖动，点屏幕打开键盘。底部两行按键与编辑器位置一致，另有 Esc、Alt、数字、^C 和粘贴，Ctrl、Shift、Alt 作用于下一键。方向盘可拖动，按住一侧连发，轻点展开四个大箭头。更多 → 交互式 JX 边输入边在下一行提示名字，并用灰色显示预测，在行尾用方向盘向右接受。也可用 Tab 补全、方向键编辑、`.exit` 退出。终端保留当前屏，最多 240×100 格。
 - 运行目录为文件所在目录。普通模式超时默认 30 秒，可选 10 秒、120 秒或不限。终端模式和交互式 JX 不限时。离开应用会停止任务和语言服务。
 - 在终端运行 `dashboard.jx`，用 Tab、方向键、b 操作，按 q 退出。用协程入口 `server client compute` 运行 `loopback.jx`。`snapshot.jx` 演示 SQLite 快照、gzip 和 SHA-256，无需 Python。
-- 底栏可切换或收起输出、诊断和编译面板。输出保留末尾最多 1 MiB、5000 行，可复制或清空。编译可生成 C11 源码、可选头文件，或实验性的 Linux ARM64 程序。缓存产物需及时导出或分享，不能在应用内执行。后端仅支持部分语法，详见 [JX 手册](https://github.com/12Tall/JX/blob/v0.9.0/docs/manual.md)。
+- 底栏可切换或收起输出、诊断和编译面板。输出保留末尾最多 1 MiB、5000 行，可复制或清空。编译可生成 C11 源码、可选头文件，或实验性的 Linux ARM64 程序。缓存产物需及时导出或分享，不能在应用内执行。后端仅支持部分语法，详见 [JX 手册](https://github.com/12Tall/JX/blob/v0.10.0/docs/manual.md)。
 
 ## 文件交换与限制
 
@@ -63,7 +63,7 @@ APK 位于 `app/build/outputs/apk/` 的 `debug` 和 `release` 子目录。Releas
 
 ## 第三方组件
 
-- [JX v0.9.0](https://github.com/12Tall/JX/tree/v0.9.0) 采用 [MIT 许可证](https://github.com/12Tall/JX/blob/v0.9.0/LICENSE)。
+- [JX v0.10.0](https://github.com/12Tall/JX/tree/v0.10.0) 采用 [MIT 许可证](https://github.com/12Tall/JX/blob/v0.10.0/LICENSE)。
 - [Sora Editor 0.24.6](https://github.com/Rosemoe/sora-editor) 使用 [LGPL-2.1 或更高版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)。0.24.7 的 AAR 要求 compileSdk 至少为 37，本项目保留 compileSdk 36。可从 [Maven Central](https://repo.maven.apache.org/maven2/io/github/rosemoe/editor/0.24.6/) 取得对应源码，在 `app/build.gradle` 中替换编辑器依赖后重新构建。
 - [SQLite 3.55.0](https://www.sqlite.org/copyright.html) 属公有领域。压缩使用 Android 提供的 libz。
 - AndroidX（包括 Jetpack Compose、Material 3、DocumentFile）、Kotlin、kotlinx.coroutines、Gson 和 Gradle 使用 Apache-2.0。Rust 标准库采用 MIT 或 Apache-2.0。

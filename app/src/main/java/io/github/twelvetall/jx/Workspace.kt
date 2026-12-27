@@ -42,6 +42,11 @@ class Workspace(val root: File) {
         if (Files.exists(file.toPath(), NOFOLLOW_LINKS)) throw FileAlreadyExistsException(file.name)
     }
 
+    // Returns null if the file is not valid UTF-8.
+    fun read(path: String): String? = try {
+        source(path).readBytes().decodeToString(throwOnInvalidSequence = true)
+    } catch (_: CharacterCodingException) { null }
+
     fun folder(path: String): File = resolve(path).apply {
         available(this)
         Files.createDirectories(toPath())
@@ -88,8 +93,7 @@ class Workspace(val root: File) {
         val updated = mutableMapOf<String, String>()
         for (file in entries()) {
             if (file.endsWith('/')) continue
-            val text = try { source(file).readBytes().decodeToString(throwOnInvalidSequence = true) }
-                catch (_: CharacterCodingException) { continue }
+            val text = read(file) ?: continue
             val changed = renameImports(text, file, path, newName)
             if (changed == text) continue
             val moved = if (file == path || (directory && file.startsWith(path))) result + file.removePrefix(path) else file
@@ -135,7 +139,8 @@ class Workspace(val root: File) {
     }
 
     // Writes every file or restores all of them.
-    private fun replace(originals: Map<String, String>, updated: Map<String, String>, save: (String, String) -> Unit) {
+    fun replace(originals: Map<String, String>, updated: Map<String, String>,
+                save: (String, String) -> Unit = { path, text -> write(path, text) }) {
         val backups = mutableMapOf<String, File>()
         val written = mutableListOf<String>()
         try {

@@ -74,6 +74,8 @@
     <string name="close">Close</string>
     <string name="workspace_search">Find in workspace</string>
     <string name="limited">Showing the first 500 matching lines</string>
+    <string name="replace_question">Replace %2$d matches of “%3$s” with “%4$s”? Files to change: %1$d. Undo applies to the open file only.</string>
+    <string name="files_changed">Files changed after the search. Nothing was replaced. Search again.</string>
     <string name="outline">File outline</string>
     <string name="references">Find references</string>
     <string name="rename_symbol">Rename symbol</string>

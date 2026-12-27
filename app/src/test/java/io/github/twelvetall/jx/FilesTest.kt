@@ -30,17 +30,49 @@ class FilesTest {
     @Test fun search() {
         ws.write("a/b.jx", "🙂a.*\r\nA.*\r\nabc", true)
         ws.resolve("a/b.txt").writeText("a.*")
-        val hits = ws.search("a.*")
+        val hits = ws.search(Query("a.*", false))
         assertEquals(listOf(Point(0, 2), Point(1, 0)), hits.hits.map { it.location.point })
         assertEquals("🙂a.*", hits.hits.first().label)
         assertEquals("a/b.jx", hits.hits.first().location.path)
         ws.write("c.jx", "hit\n".repeat(500), true)
-        assertFalse(ws.search("hit").truncated)
+        assertFalse(ws.search(Query("hit", false)).truncated)
         ws.write("c.jx", "hit\n".repeat(501))
-        val limit = ws.search("hit")
+        val limit = ws.search(Query("hit", false))
         assertTrue(limit.truncated)
         assertEquals(500, limit.hits.size)
-        assertThrows(InterruptedException::class.java) { ws.search("hit") { throw InterruptedException() } }
+        assertThrows(InterruptedException::class.java) { ws.search(Query("hit", false)) { throw InterruptedException() } }
+    }
+
+    @Test fun matchCaseAndReplace() {
+        ws.write("a.jx", "\uFEFFAdd add\r\nadd.*", true)
+        ws.write("b/c.jx", "ADD", true)
+        ws.resolve("bad.jx").writeBytes(byteArrayOf(-1) + "add".toByteArray())
+        val exact = Query("add", true)
+        assertEquals(listOf(Point(0, 5), Point(1, 0)),
+            ws.search(exact).hits.filter { it.location.path == "a.jx" }.map { it.location.point })
+        assertFalse(ws.search(exact).hits.any { it.location.path == "b/c.jx" })
+        assertEquals(0, ws.replacement(exact, "add").updated.size)
+        assertThrows(IllegalArgumentException::class.java) { ws.replacement(Query("", true), "x") }
+
+        val some = ws.replacement(exact, "\$1")
+        assertEquals(2, some.count)
+        assertEquals(mapOf("a.jx" to "\uFEFFAdd \$1\r\n\$1.*"), some.updated)
+        val all = ws.replacement(Query("add", false), "")
+        assertEquals(4, all.count)
+        assertEquals(setOf("a.jx", "b/c.jx"), all.updated.keys)
+        assertEquals("ADD", ws.source("b/c.jx").readText())
+
+        var saved = 0
+        assertThrows(IOException::class.java) {
+            ws.replace(all.originals, all.updated) { path, text ->
+                if (saved++ == 1) throw IOException()
+                ws.write(path, text)
+            }
+        }
+        all.originals.forEach { (path, text) -> assertEquals(text, ws.read(path)) }
+        ws.replace(all.originals, all.updated)
+        assertEquals("", ws.read("b/c.jx"))
+        assertNull(ws.read("bad.jx"))
     }
 
     @Test fun allOrNothing() {

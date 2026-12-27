@@ -15,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class Prediction(val point: Point, val text: String)
-data class Listing(val title: Int, val results: Results)
+data class Listing(val title: Int, val results: Results, val query: Query? = null)
 
 enum class Panel { OUTPUT, PROBLEMS, BUILD }
 
@@ -323,9 +323,25 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun search(query: String): Results? = try {
+    suspend fun search(query: Query): Results? = scan { space.search(query, it) }
+
+    suspend fun replacement(query: Query, value: String): Replacement? = scan { space.replacement(query, value, it) }
+
+    fun replace(change: Replacement) = guard {
         flush()
-        withContext(Dispatchers.IO) { space.search(query) { ensureActive() } }
+        // A program started here may have written to the workspace since the scan.
+        if (change.originals.any { (path, text) -> !space.source(path).isFile || space.read(path) != text })
+            throw java.io.IOException(app.getString(R.string.files_changed))
+        space.replace(change.originals, change.updated)
+        val current = change.updated[path]
+        // Check the open file again, because its imports may have changed.
+        if (current == null) server.edit(text) else { edit(current); dirty = false }
+        notice = app.getString(R.string.renamed, change.updated.size)
+    }
+
+    private suspend fun <T> scan(block: (check: () -> Unit) -> T): T? = try {
+        flush()
+        withContext(Dispatchers.IO) { block { ensureActive() } }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

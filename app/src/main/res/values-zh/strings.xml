@@ -74,6 +74,8 @@
     <string name="close">关闭</string>
     <string name="workspace_search">在工作区查找</string>
     <string name="limited">仅显示前 500 条匹配行，结果已截断</string>
+    <string name="replace_question">将 %1$d 个文件中的 %2$d 处“%3$s”替换为“%4$s”？撤销仅作用于当前文件。</string>
+    <string name="files_changed">查找后文件有变化，没有替换任何内容。请重新查找。</string>
     <string name="outline">文件大纲</string>
     <string name="references">查找引用</string>
     <string name="rename_symbol">重命名符号</string>

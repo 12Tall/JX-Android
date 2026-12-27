@@ -104,6 +104,57 @@ class FeaturesTest {
         compose.runOnIdle { model.listing = null; model.delete("Ref/") }
     }
 
+    @Test fun replacesAcrossTheWorkspace() {
+        val model = vm
+        val other = File(root, "Swap/other.jx")
+        // The confirmation also has this text as its title.
+        fun replaceAll() = compose.onNode(hasText(label(R.string.replace_all)) and hasClickAction()).performClick()
+        fun search() {
+            compose.onNodeWithTag("more").performClick()
+            compose.onNodeWithText(label(R.string.workspace_search)).performClick()
+            compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("zebra")
+            button(R.string.match_case).performClick().assertIsOn()
+            compose.onNode(hasText(label(R.string.find)) and hasClickAction() and !hasSetTextAction() and
+                hasAnyAncestor(isDialog())).performClick()
+            waitFor { model.listing != null }
+            assertEquals(2, model.listing!!.results.hits.size)
+            button(R.string.replacement).performTextInput("lion")
+            replaceAll()
+            val question = compose.activity.getString(R.string.replace_question, 2, 3, "zebra", "lion")
+            waitFor { compose.onAllNodesWithText(question).fetchSemanticsNodes().isNotEmpty() }
+        }
+        val text = "const zebra = 1\nconst Zebra = 2\n"
+        compose.runOnIdle {
+            model.create("Swap", true)
+            model.create("other.jx", false)
+            model.edit("// zebra zebra\n")
+            model.create("main.jx", false)
+            model.edit(text)
+        }
+        compose.waitForIdle()
+        search()
+        // A file that changes behind the dialog stops the whole replacement.
+        other.writeText("// zebra zebra!\n")
+        replaceAll()
+        compose.runOnIdle {
+            assertEquals(label(R.string.files_changed), model.notice)
+            assertEquals(text, model.text)
+            model.notice = null
+        }
+        search()
+        replaceAll()
+        compose.runOnIdle {
+            assertEquals(compose.activity.getString(R.string.renamed, 2), model.notice)
+            model.notice = null
+            assertNull(model.listing)
+            assertEquals("const lion = 1\nconst Zebra = 2\n", model.text)
+            assertEquals(model.text, File(root, "Swap/main.jx").readText())
+            assertEquals("// lion lion!\n", other.readText())
+        }
+        button(R.string.undo).assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(text, model.text); model.delete("Swap/") }
+    }
+
     @Test fun renamingUpdatesImports() {
         val model = vm
         compose.runOnIdle {

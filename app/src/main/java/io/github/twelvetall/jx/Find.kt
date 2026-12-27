@@ -35,6 +35,14 @@ private fun RowScope.Field(value: String, label: String, change: (String) -> Uni
 }
 
 @Composable
+private fun MatchCase(exact: Boolean, change: (Boolean) -> Unit) {
+    val label = s(R.string.match_case)
+    IconToggleButton(exact, change, Modifier.semantics { contentDescription = label }) {
+        Text("Aa", color = if (exact) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+    }
+}
+
+@Composable
 fun FindBar(vm: EditorModel, editor: StudioEditor, close: () -> Unit) {
     BackHandler(onBack = close)
     DisposableEffect(editor) {
@@ -61,10 +69,7 @@ fun FindBar(vm: EditorModel, editor: StudioEditor, close: () -> Unit) {
         Field(query, s(R.string.find)) { query = it }
         Text(if (found) "${current + 1}/${matches.size}" else "0", Modifier.padding(horizontal = 4.dp),
             style = MaterialTheme.typography.labelSmall)
-        val label = s(R.string.match_case)
-        IconToggleButton(exact, { exact = it }, Modifier.semantics { contentDescription = label }) {
-            Text("Aa", color = if (exact) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
-        }
+        MatchCase(exact) { exact = it }
         IconButton({ index = (current + matches.lastIndex) % matches.size }, enabled = found) {
             Icon(Icons.Default.KeyboardArrowUp, s(R.string.previous))
         }
@@ -88,19 +93,21 @@ fun FindBar(vm: EditorModel, editor: StudioEditor, close: () -> Unit) {
 @Composable
 fun SearchDialog(vm: EditorModel, close: () -> Unit) {
     var query by remember { mutableStateOf("") }
+    var exact by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     AlertDialog(onDismissRequest = close, title = { Text(s(R.string.workspace_search)) },
         text = {
             OutlinedTextField(query, { query = it }, singleLine = true, enabled = !searching,
-                label = { Text(s(R.string.find)) })
+                label = { Text(s(R.string.find)) }, trailingIcon = { MatchCase(exact) { exact = it } })
         },
         confirmButton = {
             TextButton({
                 searching = true
                 scope.launch {
-                    val results = vm.search(query)
-                    if (results != null) vm.listing = Listing(R.string.workspace_search, results)
+                    val search = Query(query, exact)
+                    val results = vm.search(search)
+                    if (results != null) vm.listing = Listing(R.string.workspace_search, results, search)
                     close()
                 }
             }, enabled = !searching && query.isNotEmpty()) { Text(s(if (searching) R.string.searching else R.string.find)) }
@@ -111,13 +118,39 @@ fun SearchDialog(vm: EditorModel, close: () -> Unit) {
 @Composable
 fun ResultsDialog(vm: EditorModel, listing: Listing) {
     val results = listing.results
+    val query = listing.query?.takeIf { results.hits.isNotEmpty() }
+    var value by remember(listing) { mutableStateOf("") }
+    var scanning by remember(listing) { mutableStateOf(false) }
+    var change by remember(listing) { mutableStateOf<Replacement?>(null) }
+    val scope = rememberCoroutineScope()
     fun close() { vm.listing = null }
+    change?.let { ready ->
+        AlertDialog(onDismissRequest = { change = null }, title = { Text(s(R.string.replace_all)) },
+            text = {
+                Text(s(R.string.replace_question, ready.updated.size, ready.count, query?.text.orEmpty(), value),
+                    Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = { TextButton({ close(); vm.replace(ready) }) { Text(s(R.string.replace_all)) } },
+            dismissButton = { TextButton({ change = null }) { Text(s(R.string.cancel)) } })
+        return
+    }
     AlertDialog(onDismissRequest = ::close,
         title = { Text(s(listing.title) + " · ${results.hits.size}") },
         text = {
             Column {
                 if (results.truncated) Text(s(R.string.limited), color = MaterialTheme.colorScheme.error)
                 if (results.hits.isEmpty()) Text(s(R.string.no_results))
+                if (query != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Field(value, s(R.string.replacement)) { value = it }
+                    TextButton({
+                        scanning = true
+                        scope.launch {
+                            val ready = vm.replacement(query, value)
+                            scanning = false
+                            if (ready == null || ready.updated.isEmpty()) close() else change = ready
+                        }
+                    }, enabled = !scanning && value != query.text) { Text(s(R.string.replace_all)) }
+                }
                 LazyColumn {
                     items(results.hits) { (where, label) ->
                         Column(Modifier.fillMaxWidth().clickable { close(); vm.goTo(where) }

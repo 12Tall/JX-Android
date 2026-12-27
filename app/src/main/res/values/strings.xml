@@ -79,6 +79,7 @@
     <string name="rename_symbol">Rename symbol</string>
     <string name="cannot_rename">This symbol cannot be renamed</string>
     <string name="renamed">Files changed: %1$d. Undo applies to the open file only.</string>
+    <string name="imports_updated">Import paths updated. Files changed: %1$d.</string>
     <string name="line">Go to line</string>
     <string name="comment">Toggle line comment</string>
     <string name="assist">Suggest names and predict code while typing</string>

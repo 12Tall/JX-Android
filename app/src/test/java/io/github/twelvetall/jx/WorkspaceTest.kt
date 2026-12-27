@@ -29,7 +29,7 @@ class WorkspaceTest {
         assertThrows(FileAlreadyExistsException::class.java) { ws.rename(path, "math.jx") }
         assertEquals(examples[path], ws.source(path).readText())
         ws.write(path, "新的内容")
-        assertEquals("新的内容", ws.source(ws.rename(path, "新.jx")).readText())
+        assertEquals("新的内容", ws.source(ws.rename(path, "新.jx").path).readText())
         assertFalse(ws.source(path).exists())
     }
 }

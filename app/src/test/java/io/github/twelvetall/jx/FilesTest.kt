@@ -17,7 +17,7 @@ class FilesTest {
         ws.write("Sum/a/b.jx", "ok", true)
         assertThrows(FileAlreadyExistsException::class.java) { ws.rename("Sum/", "Hello") }
         assertThrows(IllegalArgumentException::class.java) { ws.rename("Sum/", "../x") }
-        val moved = ws.rename("Sum/", "New")
+        val moved = ws.rename("Sum/", "New").path
         assertEquals("New/", moved)
         assertEquals("ok", ws.source("New/a/b.jx").readText())
         val outside = temp.newFolder()

@@ -8,6 +8,9 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
+// The updated files are keyed by their paths after the rename.
+data class Renamed(val path: String, val updated: Map<String, String>)
+
 class Workspace(val root: File) {
     init {
         root.mkdirs()
@@ -72,14 +75,33 @@ class Workspace(val root: File) {
         }
     }
 
-    fun rename(path: String, newName: String): String {
+    // Also updates the imports that lead to the renamed file or folder.
+    fun rename(path: String, newName: String,
+               save: (String, String) -> Unit = { file, text -> write(file, text) }): Renamed {
         val directory = path.endsWith('/')
         val old = if (directory) resolve(path.dropLast(1)).also { require(it.isDirectory) } else source(path)
         val dest = File(old.parentFile, name(newName)).relativeTo(root).path
         val new = if (directory) resolve(dest) else source(dest)
         available(new)
+        val result = dest + if (directory) "/" else ""
+        val originals = mutableMapOf<String, String>()
+        val updated = mutableMapOf<String, String>()
+        for (file in entries()) {
+            if (file.endsWith('/')) continue
+            val text = try { source(file).readBytes().decodeToString(throwOnInvalidSequence = true) }
+                catch (_: CharacterCodingException) { continue }
+            val changed = renameImports(text, file, path, newName)
+            if (changed == text) continue
+            val moved = if (file == path || (directory && file.startsWith(path))) result + file.removePrefix(path) else file
+            originals[moved] = text
+            updated[moved] = changed
+        }
         Files.move(old.toPath(), new.toPath())
-        return dest + if (directory) "/" else ""
+        try { replace(originals, updated, save) } catch (failure: Exception) {
+            try { Files.move(new.toPath(), old.toPath()) } catch (e: Exception) { failure.addSuppressed(e) }
+            throw failure
+        }
+        return Renamed(result, updated)
     }
 
     fun list() = entries().sorted().toList()
@@ -108,6 +130,12 @@ class Workspace(val root: File) {
         val originals = changes.keys.associateWith { source(it).readBytes().decodeToString(throwOnInvalidSequence = true) }
         val updated = changes.mapValues { (path, edits) -> applyEdits(originals.getValue(path), edits) }
             .filter { (path, text) -> text != originals[path] }
+        replace(originals, updated, save)
+        return updated
+    }
+
+    // Writes every file or restores all of them.
+    private fun replace(originals: Map<String, String>, updated: Map<String, String>, save: (String, String) -> Unit) {
         val backups = mutableMapOf<String, File>()
         val written = mutableListOf<String>()
         try {
@@ -129,7 +157,6 @@ class Workspace(val root: File) {
             }
             throw failure
         } finally { backups.values.forEach { it.delete() } }
-        return updated
     }
 
     fun seed() {

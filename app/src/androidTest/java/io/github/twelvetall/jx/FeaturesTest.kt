@@ -104,6 +104,40 @@ class FeaturesTest {
         compose.runOnIdle { model.listing = null; model.delete("Ref/") }
     }
 
+    @Test fun renamingUpdatesImports() {
+        val model = vm
+        compose.runOnIdle {
+            model.create("Move", true)
+            model.create("math.jx", false)
+            model.edit(examples.getValue("Sum/math.jx"))
+            model.create("main.jx", false)
+            model.edit(examples.getValue("Sum/main.jx"))
+        }
+        // Let the editor load the file, so that the rename is a change it can undo.
+        compose.waitForIdle()
+        compose.runOnIdle {
+            model.rename("v1.2.jx", "Move/math.jx")
+            assertEquals("Move/main.jx", model.path)
+            assertTrue(model.text, model.text.contains("./v1.2.jx"))
+            assertEquals(model.text, File(root, "Move/main.jx").readText())
+            assertEquals(compose.activity.getString(R.string.imports_updated, 1), model.notice)
+            model.notice = null
+        }
+        button(R.string.undo).assertIsEnabled()
+        compose.runOnIdle {
+            model.edit(model.text.replace("./v1", "../Move/v1"))
+            model.rename("Moved", "Move/")
+            assertEquals("Moved/main.jx", model.path)
+            assertTrue(model.text, model.text.contains("../Moved/v1.2.jx"))
+            model.notice = null
+            model.run(Mode.RUN)
+        }
+        waitFor { model.execution.active == null }
+        assertEquals(model.execution.output.toString(), 0, model.execution.result?.code)
+        assertEquals("42", model.execution.output.rows.joinToString("") { it.text }.trim())
+        compose.runOnIdle { model.delete("Moved/") }
+    }
+
     @Test fun suggestsAndPredictsWhileTyping() {
         val model = vm
         compose.runOnIdle {

@@ -224,7 +224,7 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
 
     fun rename(value: String, target: String = path) = guard {
         flush()
-        val renamed = space.rename(target, value)
+        val (renamed, updated) = space.rename(target, value)
         moveArguments(target, renamed)
         refresh()
         if (path == target || (target.endsWith('/') && path.startsWith(target))) {
@@ -232,6 +232,9 @@ class EditorModel(private val app: Application) : AndroidViewModel(app) {
         } else if (target.endsWith('/') && "$folder/".startsWith(target)) {
             folder = (renamed + "$folder/".removePrefix(target)).dropLast(1)
         }
+        // A moved file was reopened above. Otherwise keep its undo history.
+        updated[path]?.let { edit(it); dirty = false }
+        if (updated.isNotEmpty()) notice = app.getString(R.string.imports_updated, updated.size)
     }
 
     fun delete(target: String = path) = guard {

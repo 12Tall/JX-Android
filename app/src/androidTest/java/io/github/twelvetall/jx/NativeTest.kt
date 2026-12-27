@@ -24,7 +24,7 @@ class NativeTest {
     }
 
     @Test fun versionAndExamples() {
-        assertTrue(execute("--version").contains("0.10.0"))
+        assertTrue(execute("--version").contains("0.11.0"))
         examples.forEach { (name, text) ->
             File(dir, name).apply { parentFile!!.mkdirs(); writeText(text) }
         }
@@ -68,6 +68,27 @@ class NativeTest {
             file.writeText("keep")
             execute(*args, success = false)
             assertEquals("keep", file.readText())
+        }
+    }
+
+    @Test fun exportsStringsAndArraysToC() {
+        File(dir, "shared.jx").writeText("""
+            export fn greet(name: string): string => "Hello " + name
+            export fn scale(xs: f64[], by: f64): f64[] {
+                for i in 0..xs.length { xs[i] = xs[i] * by }
+                return xs
+            }
+        """.trimIndent())
+        execute("build", "shared.jx", "--backend=c", "--header=shared.h", "-o", "shared.c")
+        val header = File(dir, "shared.h").readText()
+        val source = File(dir, "shared.c").readText()
+        for (declaration in listOf(
+            "char *jx_greet(const char *a0, size_t a0_len, size_t *result_len)",
+            "double *jx_scale(const double *a0, size_t a0_len, double a1, size_t *result_len)",
+            "void jxrt_free(void *result)"
+        )) {
+            assertTrue(header, header.contains("$declaration;"))
+            assertTrue(source.contains("$declaration {"))
         }
     }
 

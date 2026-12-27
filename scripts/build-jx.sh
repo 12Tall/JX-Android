@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-rev=2732620cb054b4c10b838215b73343e31995615f
-[[ $(git -C third_party/JX rev-parse HEAD) == "$rev" ]] || { echo 'Expected JX v0.10.0' >&2; exit 1; }
+rev=f5fe5372bcd3b1ab15e0dfdd4b9188c0c80abb3c
+[[ $(git -C third_party/JX rev-parse HEAD) == "$rev" ]] || { echo 'Expected JX v0.11.0' >&2; exit 1; }
 ndk=${ANDROID_NDK_HOME:-${ANDROID_HOME:?}/ndk/28.2.13676358}
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 sqlite=sqlite-amalgamation-3550000
